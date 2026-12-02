@@ -1,3 +1,6 @@
+import os
+from datetime import datetime, timezone
+
 from django.contrib.auth import authenticate
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -25,6 +28,9 @@ from .serializers import (
     PrenotazioneCreateSerializer,
     PrenotazioneSerializer,
 )
+
+# Timestamp of process start (module import); used by /api/health/
+PROCESS_STARTED_AT = datetime.now(timezone.utc).isoformat()
 
 
 def generate_next_codice() -> str:
@@ -100,6 +106,25 @@ def filter_costumi_queryset(queryset, query_params):
         )
 
     return queryset
+
+
+class HealthView(APIView):
+    """
+    GET /api/health/
+    Public liveness probe: no auth, no database access.
+    """
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        payload = {
+            'status': 'ok',
+            'deployed_at': PROCESS_STARTED_AT,
+        }
+        commit = os.environ.get('RENDER_GIT_COMMIT')
+        if commit:
+            payload['commit'] = commit
+        return Response(payload)
 
 
 class LoginView(APIView):

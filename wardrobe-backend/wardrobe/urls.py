@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    HealthView,
     LoginView,
     CostumiListCreateView,
     CostumiDetailView,
@@ -17,6 +18,7 @@ from .views import (
 app_name = 'wardrobe'
 
 urlpatterns = [
+    path('health/', HealthView.as_view(), name='health'),
     path('login/', LoginView.as_view(), name='login'),
 
     path('costumi/', CostumiListCreateView.as_view(), name='costumi-list-create'),
