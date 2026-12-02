@@ -119,7 +119,7 @@ export default function Prenotazioni() {
       >
         <Box>
           <Typography variant="h4" component="h1">
-            Prenotazioni
+            Elenco prenotazioni
           </Typography>
           <Typography variant="body2" color="text.secondary">
             Tutti gli utenti autenticati possono creare e annullare qualsiasi prenotazione.
