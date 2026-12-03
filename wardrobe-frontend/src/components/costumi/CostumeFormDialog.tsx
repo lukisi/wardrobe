@@ -26,8 +26,9 @@ import type {
   TagliaStock,
 } from '../../types';
 import { CATEGORIA_LABELS, CATEGORIA_OPTIONS, TAGLIE_OPTIONS } from '../../constants/costumi';
-import { IMMAGINE_ACCEPT, IMMAGINE_MAX_BYTES } from '../../constants/immagine';
+import { IMMAGINE_ACCEPT } from '../../constants/immagine';
 import { useCostumeImageUrl } from '../../hooks/useCostumeImageUrl';
+import { CostumeImageError, prepareCostumeImage } from '../../utils/prepareCostumeImage';
 
 export interface CostumeFormSubmit {
   payload: CostumeWritePayload;
@@ -114,6 +115,7 @@ export default function CostumeFormDialog({
   const [removeImage, setRemoveImage] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [processingImage, setProcessingImage] = useState(false);
 
   const { url: existingUrl } = useCostumeImageUrl(
     open && isEdit && !removeImage && !imageFile ? costume?.id : null,
@@ -128,6 +130,7 @@ export default function CostumeFormDialog({
     setRemoveImage(false);
     setError(null);
     setLoading(false);
+    setProcessingImage(false);
   }, [open, costume]);
 
   useEffect(() => {
@@ -146,17 +149,25 @@ export default function CostumeFormDialog({
       setImageFile(null);
       return;
     }
-    if (!IMMAGINE_ACCEPT.split(',').includes(file.type)) {
-      setError('Formato non ammesso. Usa JPEG, PNG o WebP.');
-      return;
-    }
-    if (file.size > IMMAGINE_MAX_BYTES) {
-      setError('Immagine troppo grande (max 2 MB).');
-      return;
-    }
+
     setError(null);
-    setRemoveImage(false);
-    setImageFile(file);
+    setProcessingImage(true);
+    void (async () => {
+      try {
+        const prepared = await prepareCostumeImage(file);
+        setRemoveImage(false);
+        setImageFile(prepared);
+      } catch (err: unknown) {
+        setImageFile(null);
+        if (err instanceof CostumeImageError) {
+          setError(err.message);
+        } else {
+          setError('Impossibile elaborare l’immagine.');
+        }
+      } finally {
+        setProcessingImage(false);
+      }
+    })();
   };
 
   const handleSubmit = async () => {
@@ -260,16 +271,29 @@ export default function CostumeFormDialog({
                 }}
               />
             )}
-            <Button variant="outlined" component="label">
-              {imageFile ? 'Cambia file' : 'Carica file'}
-              <input
-                hidden
-                type="file"
-                accept={IMMAGINE_ACCEPT}
-                onChange={(e) => handleFileChange(e.target.files)}
-              />
-            </Button>
-            {imageFile && (
+            <Stack direction="row" spacing={1.5} alignItems="center" useFlexGap sx={{ flexWrap: 'wrap' }}>
+              <Button variant="outlined" component="label" disabled={processingImage || loading}>
+                {imageFile ? 'Cambia file' : 'Carica file'}
+                <input
+                  hidden
+                  type="file"
+                  accept={IMMAGINE_ACCEPT}
+                  onChange={(e) => {
+                    handleFileChange(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </Button>
+              {processingImage && (
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <CircularProgress size={18} />
+                  <Typography variant="caption" color="text.secondary">
+                    Riduzione in corso…
+                  </Typography>
+                </Stack>
+              )}
+            </Stack>
+            {imageFile && !processingImage && (
               <Typography variant="caption" display="block" sx={{ mt: 0.75 }} color="text.secondary">
                 {imageFile.name} ({Math.round(imageFile.size / 1024)} KB)
               </Typography>
@@ -281,13 +305,14 @@ export default function CostumeFormDialog({
                   <Checkbox
                     checked={removeImage}
                     onChange={(e) => setRemoveImage(e.target.checked)}
+                    disabled={processingImage || loading}
                   />
                 }
                 label="Rimuovi immagine attuale"
               />
             )}
             <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
-              JPEG, PNG o WebP — max 2 MB
+              JPEG, PNG o WebP — le foto grandi vengono ridimensionate automaticamente
             </Typography>
           </Box>
 
@@ -324,10 +349,14 @@ export default function CostumeFormDialog({
       </DialogContent>
 
       <DialogActions sx={{ px: 3, py: 2 }}>
-        <Button onClick={onClose} disabled={loading}>
+        <Button onClick={onClose} disabled={loading || processingImage}>
           Annulla
         </Button>
-        <Button variant="contained" onClick={() => void handleSubmit()} disabled={loading}>
+        <Button
+          variant="contained"
+          onClick={() => void handleSubmit()}
+          disabled={loading || processingImage}
+        >
           {loading ? <CircularProgress size={22} color="inherit" /> : 'Salva'}
         </Button>
       </DialogActions>

@@ -9,4 +9,13 @@ export const PLACEHOLDER_IMAGE =
 
 export const IMMAGINE_MAX_BYTES = 2 * 1024 * 1024;
 
+/** Max size of the source file before client-side resize/compress. */
+export const IMMAGINE_SOURCE_MAX_BYTES = 20 * 1024 * 1024;
+
+/** Longest edge after resize (px). Smaller images are not upscaled. */
+export const IMMAGINE_MAX_EDGE = 1600;
+
+/** JPEG quality for upload (~0.82). */
+export const IMMAGINE_JPEG_QUALITY = 0.82;
+
 export const IMMAGINE_ACCEPT = 'image/jpeg,image/png,image/webp';

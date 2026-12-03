@@ -2,6 +2,7 @@ from django import forms
 from django.contrib import admin
 from django.utils.html import format_html
 
+from .immagine import ImagePrepareError, prepare_costume_image
 from .models import Inventario, InventarioTaglia, Prenotazione
 
 
@@ -15,7 +16,10 @@ class InventarioAdminForm(forms.ModelForm):
     immagine_upload = forms.FileField(
         required=False,
         label='Carica immagine',
-        help_text='JPEG, PNG o WebP, max 2 MB. Lascia vuoto per non modificare.',
+        help_text=(
+            'JPEG, PNG o WebP. Foto grandi vengono ridimensionate '
+            'automaticamente. Lascia vuoto per non modificare.'
+        ),
     )
 
     class Meta:
@@ -32,13 +36,10 @@ class InventarioAdminForm(forms.ModelForm):
         uploaded = self.cleaned_data.get('immagine_upload')
         if uploaded:
             content_type = (uploaded.content_type or '').lower()
-            data = uploaded.read()
-            if content_type not in Inventario.IMMAGINE_CONTENT_TYPES:
-                raise forms.ValidationError(
-                    f'Tipo non ammesso: {content_type}',
-                )
-            if len(data) > Inventario.IMMAGINE_MAX_BYTES:
-                raise forms.ValidationError('Immagine troppo grande (max 2 MB)')
+            try:
+                data, content_type = prepare_costume_image(uploaded.read(), content_type)
+            except ImagePrepareError as exc:
+                raise forms.ValidationError(str(exc)) from exc
             instance.immagine = data
             instance.immagine_content_type = content_type
         if commit:
