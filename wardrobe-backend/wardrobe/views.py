@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .immagine import ImagePrepareError, prepare_costume_image
 from .models import Inventario, InventarioTaglia, Prenotazione
 from .pagination import CostumePagination
 from .prenotazioni import (
@@ -273,28 +274,10 @@ class CostumeImageView(APIView):
             )
 
         content_type = (uploaded.content_type or '').lower()
-        if content_type not in Inventario.IMMAGINE_CONTENT_TYPES:
-            return Response(
-                {
-                    'detail': (
-                        'Tipo file non ammesso. Usa: '
-                        + ', '.join(Inventario.IMMAGINE_CONTENT_TYPES)
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        data = uploaded.read()
-        if len(data) == 0:
-            return Response(
-                {'detail': 'Il file è vuoto'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if len(data) > Inventario.IMMAGINE_MAX_BYTES:
-            return Response(
-                {'detail': f'Dimensione massima {Inventario.IMMAGINE_MAX_BYTES} byte'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        try:
+            data, content_type = prepare_costume_image(uploaded.read(), content_type)
+        except ImagePrepareError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         item.immagine = data
         item.immagine_content_type = content_type
