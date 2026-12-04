@@ -13,12 +13,7 @@ import { isAxiosError } from 'axios';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { fetchListe } from '../services/liste';
 import type { Lista } from '../types';
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString('it-IT');
-}
+import { formatDateIt, formatListaPeriodo } from '../utils/listaShare';
 
 export default function Liste() {
   const navigate = useNavigate();
@@ -90,48 +85,63 @@ export default function Liste() {
         </Typography>
       ) : (
         <Stack spacing={1.5}>
-          {items.map((lista) => (
-            <Box
-              key={lista.id}
-              component={RouterLink}
-              to={`/liste/${lista.id}`}
-              sx={{
-                display: 'block',
-                textDecoration: 'none',
-                color: 'inherit',
-                border: 1,
-                borderColor: 'divider',
-                borderRadius: 1,
-                px: 2,
-                py: 1.75,
-                bgcolor: 'background.paper',
-                '&:hover': { borderColor: 'primary.main' },
-              }}
-            >
-              <Stack
-                direction="row"
-                justifyContent="space-between"
-                alignItems="flex-start"
-                spacing={1}
+          {items.map((lista) => {
+            const periodo = formatListaPeriodo(lista.data_inizio, lista.data_fine);
+            return (
+              <Box
+                key={lista.id}
+                component={RouterLink}
+                to={`/liste/${lista.id}`}
+                sx={{
+                  display: 'block',
+                  textDecoration: 'none',
+                  color: 'inherit',
+                  border: 1,
+                  borderColor: 'divider',
+                  borderRadius: 1,
+                  px: 2,
+                  py: 1.75,
+                  bgcolor: 'background.paper',
+                  '&:hover': { borderColor: 'primary.main' },
+                }}
               >
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography variant="subtitle1" fontWeight={600} noWrap>
-                    {lista.nome}
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    {lista.voci_count}{' '}
-                    {lista.voci_count === 1 ? 'costume' : 'costumi'}
-                    {' · '}
-                    aggiornata {formatDate(lista.aggiornata_il)}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    di {lista.creata_da_username}
-                    {lista.can_edit ? ' · puoi modificare' : ' · sola lettura'}
-                  </Typography>
-                </Box>
-              </Stack>
-            </Box>
-          ))}
+                <Stack
+                  direction="row"
+                  justifyContent="space-between"
+                  alignItems="flex-start"
+                  spacing={1}
+                >
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: 'block', letterSpacing: 0.2 }}
+                    >
+                      Titolo
+                    </Typography>
+                    <Typography variant="subtitle1" fontWeight={600} noWrap>
+                      {lista.nome}
+                    </Typography>
+                    {periodo && (
+                      <Typography variant="body2" color="text.secondary">
+                        Periodo: {periodo}
+                      </Typography>
+                    )}
+                    <Typography variant="body2" color="text.secondary">
+                      {lista.voci_count}{' '}
+                      {lista.voci_count === 1 ? 'costume' : 'costumi'}
+                      {' · '}
+                      aggiornata {formatDateIt(lista.aggiornata_il)}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      di {lista.creata_da_username}
+                      {lista.can_edit ? ' · puoi modificare' : ' · sola lettura'}
+                    </Typography>
+                  </Box>
+                </Stack>
+              </Box>
+            );
+          })}
         </Stack>
       )}
     </Container>

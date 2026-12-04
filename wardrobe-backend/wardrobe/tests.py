@@ -114,6 +114,8 @@ class ListeApiTests(TestCase):
             data={
                 'nome': 'Presepe 2026',
                 'note': 'Prove',
+                'data_inizio': '2026-12-10',
+                'data_fine': '2026-12-25',
                 'voci': [
                     {
                         'costume': self.costume.id,
@@ -128,6 +130,8 @@ class ListeApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         data = response.json()
         self.assertEqual(data['nome'], 'Presepe 2026')
+        self.assertEqual(data['data_inizio'], '2026-12-10')
+        self.assertEqual(data['data_fine'], '2026-12-25')
         self.assertEqual(data['voci_count'], 1)
         self.assertEqual(data['voci'][0]['personaggio'], 'Giuseppe')
         self.assertTrue(data['can_edit'])
@@ -135,6 +139,51 @@ class ListeApiTests(TestCase):
         detail = self.client.get(reverse('wardrobe:liste-detail', kwargs={'pk': data['id']}))
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()['voci'][0]['costume_codice'], '00111')
+        self.assertEqual(detail.json()['data_inizio'], '2026-12-10')
+
+    def test_lista_periodo_optional_and_validated(self):
+        self._auth(self.owner)
+        ok = self.client.post(
+            reverse('wardrobe:liste-list-create'),
+            data={'nome': 'Senza date'},
+            format='json',
+        )
+        self.assertEqual(ok.status_code, 201)
+        self.assertIsNone(ok.json()['data_inizio'])
+        self.assertIsNone(ok.json()['data_fine'])
+
+        bad = self.client.post(
+            reverse('wardrobe:liste-list-create'),
+            data={
+                'nome': 'Date invertite',
+                'data_inizio': '2026-12-25',
+                'data_fine': '2026-12-10',
+            },
+            format='json',
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn('data_fine', bad.json())
+
+        lista_id = ok.json()['id']
+        cleared = self.client.patch(
+            reverse('wardrobe:liste-detail', kwargs={'pk': lista_id}),
+            data={
+                'data_inizio': '2026-01-01',
+                'data_fine': '2026-01-05',
+            },
+            format='json',
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()['data_inizio'], '2026-01-01')
+
+        nulled = self.client.patch(
+            reverse('wardrobe:liste-detail', kwargs={'pk': lista_id}),
+            data={'data_inizio': None, 'data_fine': None},
+            format='json',
+        )
+        self.assertEqual(nulled.status_code, 200)
+        self.assertIsNone(nulled.json()['data_inizio'])
+        self.assertIsNone(nulled.json()['data_fine'])
 
     def test_non_creator_cannot_update_or_delete(self):
         lista = Lista.objects.create(nome='Mia lista', creata_da=self.owner)

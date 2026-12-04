@@ -135,6 +135,8 @@ class ListaAdmin(admin.ModelAdmin):
     list_display = (
         'id',
         'nome',
+        'data_inizio',
+        'data_fine',
         'creata_da',
         'voci_count',
         'creata_il',

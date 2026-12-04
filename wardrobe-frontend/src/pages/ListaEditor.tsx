@@ -18,6 +18,7 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import { isAxiosError } from 'axios';
 import { useNavigate, useParams } from 'react-router-dom';
+import ListaInviaMenu from '../components/liste/ListaInviaMenu';
 import { TAGLIE_OPTIONS } from '../constants/costumi';
 import { PLACEHOLDER_IMAGE } from '../constants/immagine';
 import { useCostumeImageUrl } from '../hooks/useCostumeImageUrl';
@@ -30,14 +31,9 @@ import {
   updateLista,
 } from '../services/liste';
 import type { Costume, CostumeTaglia, Lista, VoceLista } from '../types';
+import { formatDateIt, formatListaPeriodo } from '../utils/listaShare';
 
 type DraftVoce = Omit<VoceLista, 'id'> & { key: string; id?: number };
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString('it-IT');
-}
 
 function toDraftVoci(voci: VoceLista[]): DraftVoce[] {
   return voci.map((v, index) => ({
@@ -56,11 +52,15 @@ function toDraftVoci(voci: VoceLista[]): DraftVoce[] {
 function snapshotOf(
   nome: string,
   note: string,
+  dataInizio: string,
+  dataFine: string,
   voci: DraftVoce[],
 ): string {
   return JSON.stringify({
     nome,
     note,
+    data_inizio: dataInizio || null,
+    data_fine: dataFine || null,
     voci: voci.map((v) => ({
       costume: v.costume,
       taglia: v.taglia || '',
@@ -111,8 +111,10 @@ export default function ListaEditor() {
 
   const [nome, setNome] = useState('');
   const [note, setNote] = useState('');
+  const [dataInizio, setDataInizio] = useState('');
+  const [dataFine, setDataFine] = useState('');
   const [voci, setVoci] = useState<DraftVoce[]>([]);
-  const [savedSnapshot, setSavedSnapshot] = useState(() => snapshotOf('', '', []));
+  const [savedSnapshot, setSavedSnapshot] = useState(() => snapshotOf('', '', '', '', []));
 
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -120,14 +122,18 @@ export default function ListaEditor() {
   const [searching, setSearching] = useState(false);
 
   const dirty = useMemo(
-    () => snapshotOf(nome, note, voci) !== savedSnapshot,
-    [nome, note, voci, savedSnapshot],
+    () => snapshotOf(nome, note, dataInizio, dataFine, voci) !== savedSnapshot,
+    [nome, note, dataInizio, dataFine, voci, savedSnapshot],
   );
 
   const applyLista = useCallback((lista: Lista) => {
     const nextVoci = toDraftVoci(lista.voci);
+    const nextInizio = lista.data_inizio ? lista.data_inizio.slice(0, 10) : '';
+    const nextFine = lista.data_fine ? lista.data_fine.slice(0, 10) : '';
     setNome(lista.nome);
     setNote(lista.note || '');
+    setDataInizio(nextInizio);
+    setDataFine(nextFine);
     setVoci(nextVoci);
     setCanEdit(lista.can_edit);
     setMeta({
@@ -135,7 +141,7 @@ export default function ListaEditor() {
       creata_il: lista.creata_il,
       aggiornata_il: lista.aggiornata_il,
     });
-    setSavedSnapshot(snapshotOf(lista.nome, lista.note || '', nextVoci));
+    setSavedSnapshot(snapshotOf(lista.nome, lista.note || '', nextInizio, nextFine, nextVoci));
   }, []);
 
   useEffect(() => {
@@ -238,7 +244,6 @@ export default function ListaEditor() {
     }
     if (!dirty) return;
     if (!window.confirm('Annullare le modifiche non salvate?')) return;
-    // Ricarica dallo snapshot salvato sul server (codice/nome/immagine inclusi)
     if (listaId) {
       setLoading(true);
       void fetchLista(listaId)
@@ -261,23 +266,20 @@ export default function ListaEditor() {
     if (!canEdit) return;
     const trimmedNome = nome.trim();
     if (!trimmedNome) {
-      setError('Inserisci un nome per la lista');
+      setError('Inserisci un titolo per la lista');
+      return;
+    }
+    if (dataInizio && dataFine && dataInizio > dataFine) {
+      setError('La data fine deve essere uguale o successiva alla data inizio');
       return;
     }
     setSaving(true);
     setError(null);
-    const payload: {
-      nome: string;
-      note: string;
-      voci: Array<{
-        costume: number;
-        taglia: CostumeTaglia | '';
-        personaggio: string;
-        ordine: number;
-      }>;
-    } = {
+    const payload = {
       nome: trimmedNome,
       note: note.trim(),
+      data_inizio: dataInizio || null,
+      data_fine: dataFine || null,
       voci: voci.map((v, index) => ({
         costume: v.costume,
         taglia: (v.taglia || '') as CostumeTaglia | '',
@@ -298,6 +300,16 @@ export default function ListaEditor() {
       console.error(err);
       if (isAxiosError(err) && err.response?.status === 403) {
         setError('Non hai i permessi per salvare questa lista');
+      } else if (isAxiosError(err) && err.response?.status === 400) {
+        const data = err.response.data as { data_fine?: string | string[] } | undefined;
+        const fineMsg = data?.data_fine;
+        setError(
+          Array.isArray(fineMsg)
+            ? fineMsg[0]
+            : typeof fineMsg === 'string'
+              ? fineMsg
+              : 'Salvataggio non riuscito',
+        );
       } else {
         setError('Salvataggio non riuscito');
       }
@@ -320,6 +332,18 @@ export default function ListaEditor() {
     }
   };
 
+  const periodoLabel = formatListaPeriodo(dataInizio || null, dataFine || null);
+  const shareSource = useMemo(
+    () => ({
+      nome,
+      note,
+      data_inizio: dataInizio || null,
+      data_fine: dataFine || null,
+      voci,
+    }),
+    [nome, note, dataInizio, dataFine, voci],
+  );
+
   if (loading) {
     return (
       <Box sx={{ display: 'grid', placeItems: 'center', py: 10 }}>
@@ -334,16 +358,20 @@ export default function ListaEditor() {
         <IconButton aria-label="Torna alle liste" onClick={() => navigate('/liste')}>
           <ArrowBackIcon />
         </IconButton>
-        <Typography variant="h5" component="h1" sx={{ flexGrow: 1 }}>
+        <Typography variant="h5" component="h1" sx={{ flexGrow: 1, minWidth: 0 }} noWrap>
           {isNew ? 'Nuova lista' : nome || 'Lista'}
         </Typography>
+        {!isNew && (
+          <ListaInviaMenu lista={shareSource} disabled={saving || dirty} />
+        )}
       </Stack>
 
       {meta && !isNew && (
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Creata da {meta.creata_da_username} il {formatDate(meta.creata_il)}
+          Creata da {meta.creata_da_username} il {formatDateIt(meta.creata_il)}
           {' · '}
-          aggiornata {formatDate(meta.aggiornata_il)}
+          aggiornata {formatDateIt(meta.aggiornata_il)}
+          {periodoLabel ? ` · periodo ${periodoLabel}` : ''}
         </Typography>
       )}
 
@@ -359,15 +387,44 @@ export default function ListaEditor() {
         </Alert>
       )}
 
+      {!isNew && dirty && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          Salva le modifiche prima di inviare la lista.
+        </Alert>
+      )}
+
       <Stack spacing={2} sx={{ mb: 3 }}>
         <TextField
-          label="Nome lista"
+          label="Titolo"
           value={nome}
           onChange={(e) => setNome(e.target.value)}
           disabled={!canEdit}
           required
           fullWidth
+          inputProps={{ 'aria-label': 'Titolo' }}
         />
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+          <TextField
+            label="Data inizio"
+            type="date"
+            value={dataInizio}
+            onChange={(e) => setDataInizio(e.target.value)}
+            disabled={!canEdit}
+            fullWidth
+            helperText="Opzionale · formato gg/mm/aaaa"
+            slotProps={{ inputLabel: { shrink: true } }}
+          />
+          <TextField
+            label="Data fine"
+            type="date"
+            value={dataFine}
+            onChange={(e) => setDataFine(e.target.value)}
+            disabled={!canEdit}
+            fullWidth
+            helperText="Opzionale · formato gg/mm/aaaa"
+            slotProps={{ inputLabel: { shrink: true } }}
+          />
+        </Stack>
         <TextField
           label="Note (opzionale)"
           value={note}
@@ -525,43 +582,45 @@ export default function ListaEditor() {
         </Stack>
       )}
 
-      {canEdit && (
-        <Stack
-          direction={{ xs: 'column', sm: 'row' }}
-          spacing={1.5}
-          useFlexGap
-          flexWrap="wrap"
-        >
-          <Button variant="contained" disabled={saving || !dirty} onClick={() => void handleSalva()}>
-            Salva
-          </Button>
-          <Button
-            variant="outlined"
-            disabled={saving || (!dirty && !isNew)}
-            onClick={handleAnnullaInserimento}
-          >
-            Annulla inserimento
-          </Button>
-          <Button
-            variant="outlined"
-            color="warning"
-            disabled={saving || voci.length === 0}
-            onClick={handleSvuota}
-          >
-            Svuota lista
-          </Button>
-          {!isNew && (
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        spacing={1.5}
+        useFlexGap
+        flexWrap="wrap"
+      >
+        {canEdit && (
+          <>
+            <Button variant="contained" disabled={saving || !dirty} onClick={() => void handleSalva()}>
+              Salva
+            </Button>
             <Button
               variant="outlined"
-              color="error"
-              disabled={saving}
-              onClick={() => void handleElimina()}
+              disabled={saving || (!dirty && !isNew)}
+              onClick={handleAnnullaInserimento}
             >
-              Elimina lista
+              Annulla inserimento
             </Button>
-          )}
-        </Stack>
-      )}
+            <Button
+              variant="outlined"
+              color="warning"
+              disabled={saving || voci.length === 0}
+              onClick={handleSvuota}
+            >
+              Svuota lista
+            </Button>
+            {!isNew && (
+              <Button
+                variant="outlined"
+                color="error"
+                disabled={saving}
+                onClick={() => void handleElimina()}
+              >
+                Elimina lista
+              </Button>
+            )}
+          </>
+        )}
+      </Stack>
     </Container>
   );
 }

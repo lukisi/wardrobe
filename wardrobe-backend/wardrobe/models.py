@@ -161,6 +161,16 @@ class Prenotazione(models.Model):
 class Lista(models.Model):
     nome = models.CharField(max_length=160)
     note = models.TextField(blank=True, default='')
+    data_inizio = models.DateField(
+        null=True,
+        blank=True,
+        help_text='Inizio periodo evento/spettacolo (opzionale)',
+    )
+    data_fine = models.DateField(
+        null=True,
+        blank=True,
+        help_text='Fine periodo evento/spettacolo (opzionale)',
+    )
     creata_da = models.ForeignKey(
         'auth.User',
         on_delete=models.PROTECT,
@@ -176,6 +186,12 @@ class Lista(models.Model):
 
     def __str__(self):
         return self.nome
+
+    def clean(self):
+        if self.data_inizio and self.data_fine and self.data_inizio > self.data_fine:
+            raise ValidationError({
+                'data_fine': 'La data fine deve essere ≥ data inizio',
+            })
 
 
 class VoceLista(models.Model):
