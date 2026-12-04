@@ -116,3 +116,40 @@ export interface CostumeDisponibilita {
   al: string;
   taglie: TagliaDisponibilita[];
 }
+
+export interface VoceLista {
+  id?: number;
+  costume: number;
+  costume_codice: string;
+  costume_nome: string;
+  costume_has_immagine: boolean;
+  taglia: CostumeTaglia | '';
+  personaggio: string;
+  ordine: number;
+}
+
+export interface Lista {
+  id: number;
+  nome: string;
+  note: string;
+  creata_da: number;
+  creata_da_username: string;
+  creata_il: string;
+  aggiornata_il: string;
+  voci: VoceLista[];
+  voci_count: number;
+  can_edit: boolean;
+}
+
+export interface VoceListaWritePayload {
+  costume: number;
+  taglia?: CostumeTaglia | '';
+  personaggio?: string;
+  ordine?: number;
+}
+
+export interface ListaWritePayload {
+  nome: string;
+  note?: string;
+  voci?: VoceListaWritePayload[];
+}

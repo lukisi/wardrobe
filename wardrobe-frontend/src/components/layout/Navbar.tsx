@@ -72,6 +72,13 @@ export default function Navbar() {
           </Button>
           <Button
             component={RouterLink}
+            to="/liste"
+            sx={navLinkSx(location.pathname.startsWith('/liste'))}
+          >
+            Liste
+          </Button>
+          <Button
+            component={RouterLink}
             to="/guida"
             sx={navLinkSx(location.pathname.startsWith('/guida'))}
           >

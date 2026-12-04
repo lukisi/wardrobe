@@ -156,3 +156,65 @@ class Prenotazione(models.Model):
             })
         if self.data_inizio and self.data_fine and self.data_inizio > self.data_fine:
             raise ValidationError({'data_fine': 'La data fine deve essere ≥ data inizio'})
+
+
+class Lista(models.Model):
+    nome = models.CharField(max_length=160)
+    note = models.TextField(blank=True, default='')
+    creata_da = models.ForeignKey(
+        'auth.User',
+        on_delete=models.PROTECT,
+        related_name='liste_create',
+    )
+    creata_il = models.DateTimeField(auto_now_add=True)
+    aggiornata_il = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Lista'
+        verbose_name_plural = 'Liste'
+        ordering = ['-aggiornata_il', '-id']
+
+    def __str__(self):
+        return self.nome
+
+
+class VoceLista(models.Model):
+    lista = models.ForeignKey(
+        Lista,
+        on_delete=models.CASCADE,
+        related_name='voci',
+    )
+    costume = models.ForeignKey(
+        Inventario,
+        on_delete=models.CASCADE,
+        related_name='voci_liste',
+    )
+    taglia = models.CharField(
+        max_length=4,
+        blank=True,
+        default='',
+        choices=[(t, t) for t in Inventario.TAGLIE_AMMESSE],
+        help_text='Opzionale; se presente deve essere una taglia ammessa (S/M/L/XL)',
+    )
+    personaggio = models.CharField(
+        max_length=160,
+        blank=True,
+        default='',
+        help_text='Memo libero: personaggio o ruolo assegnato al costume',
+    )
+    ordine = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        verbose_name = 'Voce lista'
+        verbose_name_plural = 'Voci lista'
+        ordering = ['ordine', 'id']
+
+    def __str__(self):
+        label = self.personaggio or self.costume.codice
+        return f'{self.lista.nome}: {label}'
+
+    def clean(self):
+        if self.taglia and self.taglia not in Inventario.TAGLIE_AMMESSE:
+            raise ValidationError({
+                'taglia': f'Taglia non ammessa. Usa {", ".join(Inventario.TAGLIE_AMMESSE)}',
+            })

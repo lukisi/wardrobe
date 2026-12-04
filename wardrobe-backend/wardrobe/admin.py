@@ -3,7 +3,7 @@ from django.contrib import admin
 from django.utils.html import format_html
 
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Inventario, InventarioTaglia, Prenotazione
+from .models import Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
 
 
 class InventarioTagliaInline(admin.TabularInline):
@@ -121,3 +121,45 @@ class PrenotazioneAdmin(admin.ModelAdmin):
     ordering = ('-data_inizio', '-id')
     autocomplete_fields = ('costume', 'creata_da')
     readonly_fields = ('creata_il',)
+
+
+class VoceListaInline(admin.TabularInline):
+    model = VoceLista
+    extra = 0
+    autocomplete_fields = ('costume',)
+    ordering = ('ordine', 'id')
+
+
+@admin.register(Lista)
+class ListaAdmin(admin.ModelAdmin):
+    list_display = (
+        'id',
+        'nome',
+        'creata_da',
+        'voci_count',
+        'creata_il',
+        'aggiornata_il',
+    )
+    search_fields = ('nome', 'note', 'creata_da__username')
+    ordering = ('-aggiornata_il', '-id')
+    autocomplete_fields = ('creata_da',)
+    readonly_fields = ('creata_il', 'aggiornata_il')
+    inlines = [VoceListaInline]
+
+    @admin.display(description='Voci')
+    def voci_count(self, obj: Lista) -> int:
+        return obj.voci.count()
+
+
+@admin.register(VoceLista)
+class VoceListaAdmin(admin.ModelAdmin):
+    list_display = ('id', 'lista', 'costume', 'taglia', 'personaggio', 'ordine')
+    list_filter = ('taglia',)
+    search_fields = (
+        'lista__nome',
+        'costume__codice',
+        'costume__nome',
+        'personaggio',
+    )
+    ordering = ('lista_id', 'ordine', 'id')
+    autocomplete_fields = ('lista', 'costume')

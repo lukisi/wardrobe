@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Inventario, InventarioTaglia, Prenotazione
+from .models import Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
 from .pagination import CostumePagination
 from .prenotazioni import (
     assert_can_prenotare,
@@ -26,6 +26,8 @@ from .prenotazioni import (
 from .serializers import (
     CostumeSerializer,
     CostumeWriteSerializer,
+    ListaSerializer,
+    ListaWriteSerializer,
     PrenotazioneCreateSerializer,
     PrenotazioneSerializer,
 )
@@ -464,3 +466,87 @@ class PrenotazioneAnnullaView(APIView):
             prenotazione.save(update_fields=['stato'])
         prenotazione = Prenotazione.objects.select_related('costume', 'creata_da').get(pk=pk)
         return Response(PrenotazioneSerializer(prenotazione).data)
+
+
+def liste_base_queryset():
+    costume_qs = Inventario.objects.defer('immagine').annotate(
+        _has_immagine=Case(
+            When(immagine__isnull=True, then=Value(False)),
+            default=Value(True),
+            output_field=BooleanField(),
+        ),
+    )
+    voci_qs = VoceLista.objects.order_by('ordine', 'id').prefetch_related(
+        Prefetch('costume', queryset=costume_qs),
+    )
+    return (
+        Lista.objects.select_related('creata_da')
+        .prefetch_related(Prefetch('voci', queryset=voci_qs))
+        .annotate(_voci_count=Count('voci'))
+        .order_by('-aggiornata_il', '-id')
+    )
+
+
+def user_can_edit_lista(user, lista: Lista) -> bool:
+    return bool(user and user.is_authenticated and (user.is_staff or lista.creata_da_id == user.id))
+
+
+class ListeListCreateView(APIView):
+    """
+    GET  /api/liste/
+    POST /api/liste/
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        qs = liste_base_queryset()
+        return Response(ListaSerializer(qs, many=True, context={'request': request}).data)
+
+    def post(self, request):
+        serializer = ListaWriteSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        lista = serializer.save()
+        lista = liste_base_queryset().get(pk=lista.pk)
+        return Response(
+            ListaSerializer(lista, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ListaDetailView(APIView):
+    """
+    GET/PATCH/DELETE /api/liste/<id>/
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        lista = get_object_or_404(liste_base_queryset(), pk=pk)
+        return Response(ListaSerializer(lista, context={'request': request}).data)
+
+    def patch(self, request, pk):
+        lista = get_object_or_404(liste_base_queryset(), pk=pk)
+        if not user_can_edit_lista(request.user, lista):
+            return Response(
+                {'detail': 'Solo il creatore o lo staff possono modificare questa lista.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = ListaWriteSerializer(
+            lista,
+            data=request.data,
+            partial=True,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        lista = serializer.save()
+        lista = liste_base_queryset().get(pk=lista.pk)
+        return Response(ListaSerializer(lista, context={'request': request}).data)
+
+    def delete(self, request, pk):
+        lista = get_object_or_404(Lista, pk=pk)
+        if not user_can_edit_lista(request.user, lista):
+            return Response(
+                {'detail': 'Solo il creatore o lo staff possono eliminare questa lista.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        lista.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

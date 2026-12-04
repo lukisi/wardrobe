@@ -1,7 +1,7 @@
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import Inventario, InventarioTaglia, Prenotazione
+from .models import Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
 
 
 class TagliaStockSerializer(serializers.Serializer):
@@ -145,3 +145,147 @@ class PrenotazioneCreateSerializer(serializers.Serializer):
         if attrs['data_inizio'] > attrs['data_fine']:
             raise serializers.ValidationError({'data_fine': 'La data fine deve essere ≥ data inizio'})
         return attrs
+
+
+class VoceListaSerializer(serializers.ModelSerializer):
+    costume_codice = serializers.CharField(source='costume.codice', read_only=True)
+    costume_nome = serializers.CharField(source='costume.nome', read_only=True)
+    costume_has_immagine = serializers.SerializerMethodField()
+
+    class Meta:
+        model = VoceLista
+        fields = [
+            'id',
+            'costume',
+            'costume_codice',
+            'costume_nome',
+            'costume_has_immagine',
+            'taglia',
+            'personaggio',
+            'ordine',
+        ]
+        read_only_fields = [
+            'id',
+            'costume_codice',
+            'costume_nome',
+            'costume_has_immagine',
+        ]
+
+    def get_costume_has_immagine(self, obj) -> bool:
+        annotated = getattr(obj.costume, '_has_immagine', None)
+        if annotated is not None:
+            return bool(annotated)
+        return obj.costume.immagine is not None
+
+
+class VoceListaWriteSerializer(serializers.Serializer):
+    costume = serializers.PrimaryKeyRelatedField(queryset=Inventario.objects.all())
+    taglia = serializers.ChoiceField(
+        choices=[(t, t) for t in Inventario.TAGLIE_AMMESSE],
+        required=False,
+        allow_blank=True,
+        default='',
+    )
+    personaggio = serializers.CharField(required=False, allow_blank=True, default='', max_length=160)
+    ordine = serializers.IntegerField(required=False, min_value=0, default=0)
+
+
+class ListaSerializer(serializers.ModelSerializer):
+    creata_da_username = serializers.CharField(source='creata_da.username', read_only=True)
+    voci = VoceListaSerializer(many=True, read_only=True)
+    voci_count = serializers.SerializerMethodField()
+    can_edit = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Lista
+        fields = [
+            'id',
+            'nome',
+            'note',
+            'creata_da',
+            'creata_da_username',
+            'creata_il',
+            'aggiornata_il',
+            'voci',
+            'voci_count',
+            'can_edit',
+        ]
+        read_only_fields = [
+            'id',
+            'creata_da',
+            'creata_da_username',
+            'creata_il',
+            'aggiornata_il',
+            'voci',
+            'voci_count',
+            'can_edit',
+        ]
+
+    def get_voci_count(self, obj) -> int:
+        annotated = getattr(obj, '_voci_count', None)
+        if annotated is not None:
+            return int(annotated)
+        return obj.voci.count()
+
+    def get_can_edit(self, obj) -> bool:
+        request = self.context.get('request')
+        if request is None or not request.user.is_authenticated:
+            return False
+        return request.user.is_staff or obj.creata_da_id == request.user.id
+
+
+class ListaWriteSerializer(serializers.Serializer):
+    nome = serializers.CharField(max_length=160, required=False)
+    note = serializers.CharField(required=False, allow_blank=True, default='')
+    voci = VoceListaWriteSerializer(many=True, required=False)
+
+    def validate(self, attrs):
+        if self.instance is None and not (attrs.get('nome') or '').strip():
+            raise serializers.ValidationError({'nome': 'Il nome della lista è obbligatorio'})
+        return attrs
+
+    def validate_voci(self, value):
+        if value is None:
+            return []
+        return value
+
+    @staticmethod
+    def _sync_voci(lista: Lista, voci_rows: list[dict]) -> None:
+        lista.voci.all().delete()
+        VoceLista.objects.bulk_create([
+            VoceLista(
+                lista=lista,
+                costume=row['costume'],
+                taglia=(row.get('taglia') or '').strip().upper(),
+                personaggio=(row.get('personaggio') or '').strip(),
+                ordine=row.get('ordine', index),
+            )
+            for index, row in enumerate(voci_rows)
+        ])
+
+    def create(self, validated_data):
+        voci = validated_data.pop('voci', [])
+        request = self.context['request']
+        with transaction.atomic():
+            lista = Lista.objects.create(
+                nome=validated_data['nome'].strip(),
+                note=(validated_data.get('note') or '').strip(),
+                creata_da=request.user,
+            )
+            self._sync_voci(lista, voci)
+        return lista
+
+    def update(self, instance, validated_data):
+        voci = validated_data.pop('voci', serializers.empty)
+        with transaction.atomic():
+            if 'nome' in validated_data:
+                nome = validated_data['nome'].strip()
+                if not nome:
+                    raise serializers.ValidationError({'nome': 'Il nome della lista è obbligatorio'})
+                instance.nome = nome
+            if 'note' in validated_data:
+                instance.note = (validated_data.get('note') or '').strip()
+            instance.save()
+            if voci is not serializers.empty:
+                self._sync_voci(instance, voci)
+        return instance
