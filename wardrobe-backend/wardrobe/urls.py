@@ -13,6 +13,8 @@ from .views import (
     PrenotazioniListCreateView,
     PrenotazioneDetailView,
     PrenotazioneAnnullaView,
+    ListeListCreateView,
+    ListaDetailView,
 )
 
 app_name = 'wardrobe'
@@ -30,6 +32,9 @@ urlpatterns = [
     path('prenotazioni/', PrenotazioniListCreateView.as_view(), name='prenotazioni-list-create'),
     path('prenotazioni/<int:pk>/', PrenotazioneDetailView.as_view(), name='prenotazioni-detail'),
     path('prenotazioni/<int:pk>/annulla/', PrenotazioneAnnullaView.as_view(), name='prenotazioni-annulla'),
+
+    path('liste/', ListeListCreateView.as_view(), name='liste-list-create'),
+    path('liste/<int:pk>/', ListaDetailView.as_view(), name='liste-detail'),
 
     path('inventario/', InventarioListView.as_view(), name='inventario-list'),
     path('inventario/create/', InventarioCreateView.as_view(), name='inventario-create'),

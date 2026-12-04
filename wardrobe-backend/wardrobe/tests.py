@@ -15,7 +15,7 @@ from .immagine import (
     ImagePrepareError,
     prepare_costume_image,
 )
-from .models import Inventario
+from .models import Inventario, Lista
 
 
 def _png_bytes(width: int, height: int, color=(10, 20, 30)) -> bytes:
@@ -89,3 +89,64 @@ class CostumeImageUploadTests(TestCase):
         self.assertEqual(self.costume.immagine_content_type, 'image/jpeg')
         with Image.open(BytesIO(bytes(self.costume.immagine))) as img:
             self.assertEqual(max(img.size), IMMAGINE_MAX_EDGE)
+
+
+class ListeApiTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.owner = User.objects.create_user(username='owner', password='pass')
+        self.other = User.objects.create_user(username='other', password='pass')
+        self.costume = Inventario.objects.create(
+            codice='00111',
+            nome='Costume lista',
+            categoria=Inventario.Categoria.PROFETI,
+        )
+        self.client = APIClient()
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def test_create_and_read_lista_with_voce(self):
+        self._auth(self.owner)
+        response = self.client.post(
+            reverse('wardrobe:liste-list-create'),
+            data={
+                'nome': 'Presepe 2026',
+                'note': 'Prove',
+                'voci': [
+                    {
+                        'costume': self.costume.id,
+                        'personaggio': 'Giuseppe',
+                        'taglia': 'M',
+                        'ordine': 0,
+                    },
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data['nome'], 'Presepe 2026')
+        self.assertEqual(data['voci_count'], 1)
+        self.assertEqual(data['voci'][0]['personaggio'], 'Giuseppe')
+        self.assertTrue(data['can_edit'])
+
+        detail = self.client.get(reverse('wardrobe:liste-detail', kwargs={'pk': data['id']}))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()['voci'][0]['costume_codice'], '00111')
+
+    def test_non_creator_cannot_update_or_delete(self):
+        lista = Lista.objects.create(nome='Mia lista', creata_da=self.owner)
+        self._auth(self.other)
+
+        patch = self.client.patch(
+            reverse('wardrobe:liste-detail', kwargs={'pk': lista.pk}),
+            data={'nome': 'Hack'},
+            format='json',
+        )
+        self.assertEqual(patch.status_code, 403)
+
+        delete = self.client.delete(reverse('wardrobe:liste-detail', kwargs={'pk': lista.pk}))
+        self.assertEqual(delete.status_code, 403)
+        self.assertTrue(Lista.objects.filter(pk=lista.pk).exists())
