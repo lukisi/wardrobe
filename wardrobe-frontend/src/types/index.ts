@@ -132,6 +132,8 @@ export interface Lista {
   id: number;
   nome: string;
   note: string;
+  data_inizio: string | null;
+  data_fine: string | null;
   creata_da: number;
   creata_da_username: string;
   creata_il: string;
@@ -151,5 +153,7 @@ export interface VoceListaWritePayload {
 export interface ListaWritePayload {
   nome: string;
   note?: string;
+  data_inizio?: string | null;
+  data_fine?: string | null;
   voci?: VoceListaWritePayload[];
 }

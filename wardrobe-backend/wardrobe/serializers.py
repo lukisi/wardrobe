@@ -202,6 +202,8 @@ class ListaSerializer(serializers.ModelSerializer):
             'id',
             'nome',
             'note',
+            'data_inizio',
+            'data_fine',
             'creata_da',
             'creata_da_username',
             'creata_il',
@@ -237,11 +239,29 @@ class ListaSerializer(serializers.ModelSerializer):
 class ListaWriteSerializer(serializers.Serializer):
     nome = serializers.CharField(max_length=160, required=False)
     note = serializers.CharField(required=False, allow_blank=True, default='')
+    data_inizio = serializers.DateField(required=False, allow_null=True)
+    data_fine = serializers.DateField(required=False, allow_null=True)
     voci = VoceListaWriteSerializer(many=True, required=False)
 
     def validate(self, attrs):
         if self.instance is None and not (attrs.get('nome') or '').strip():
             raise serializers.ValidationError({'nome': 'Il nome della lista è obbligatorio'})
+
+        data_inizio = attrs.get('data_inizio', serializers.empty)
+        data_fine = attrs.get('data_fine', serializers.empty)
+        if self.instance is not None:
+            if data_inizio is serializers.empty:
+                data_inizio = self.instance.data_inizio
+            if data_fine is serializers.empty:
+                data_fine = self.instance.data_fine
+        else:
+            data_inizio = None if data_inizio is serializers.empty else data_inizio
+            data_fine = None if data_fine is serializers.empty else data_fine
+
+        if data_inizio and data_fine and data_inizio > data_fine:
+            raise serializers.ValidationError({
+                'data_fine': 'La data fine deve essere ≥ data inizio',
+            })
         return attrs
 
     def validate_voci(self, value):
@@ -270,6 +290,8 @@ class ListaWriteSerializer(serializers.Serializer):
             lista = Lista.objects.create(
                 nome=validated_data['nome'].strip(),
                 note=(validated_data.get('note') or '').strip(),
+                data_inizio=validated_data.get('data_inizio'),
+                data_fine=validated_data.get('data_fine'),
                 creata_da=request.user,
             )
             self._sync_voci(lista, voci)
@@ -285,6 +307,10 @@ class ListaWriteSerializer(serializers.Serializer):
                 instance.nome = nome
             if 'note' in validated_data:
                 instance.note = (validated_data.get('note') or '').strip()
+            if 'data_inizio' in validated_data:
+                instance.data_inizio = validated_data.get('data_inizio')
+            if 'data_fine' in validated_data:
+                instance.data_fine = validated_data.get('data_fine')
             instance.save()
             if voci is not serializers.empty:
                 self._sync_voci(instance, voci)
