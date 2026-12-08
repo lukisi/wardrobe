@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import Categoria, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
 from .pagination import CostumePagination
 from .prenotazioni import (
     assert_can_prenotare,
@@ -24,12 +24,15 @@ from .prenotazioni import (
     overlapping_attive_qs,
 )
 from .serializers import (
+    CategoriaSerializer,
+    CategoriaWriteSerializer,
     CostumeSerializer,
     CostumeWriteSerializer,
     ListaSerializer,
     ListaWriteSerializer,
     PrenotazioneCreateSerializer,
     PrenotazioneSerializer,
+    VoceListaAppendSerializer,
 )
 
 # Timestamp of process start (module import); used by /api/health/
@@ -235,12 +238,22 @@ class CostumiMetaView(APIView):
 
         categorie = [
             {
-                'categoria': choice.value,
-                'label': choice.label,
-                'count': counts.get(choice.value, 0),
+                'categoria': cat.slug,
+                'label': cat.nome,
+                'count': counts.get(cat.slug, 0),
             }
-            for choice in Inventario.Categoria
+            for cat in Categoria.objects.all()
         ]
+
+        # Include eventuali slug orfani ancora presenti sui costumi.
+        known = {row['categoria'] for row in categorie}
+        for slug, count in sorted(counts.items()):
+            if slug not in known:
+                categorie.append({
+                    'categoria': slug,
+                    'label': slug,
+                    'count': count,
+                })
 
         return Response({
             'totale': totale,
@@ -549,4 +562,123 @@ class ListaDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         lista.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ListaVoceAppendView(APIView):
+    """
+    POST /api/liste/<id>/voci/
+    Aggiunge una voce in coda (ordine = max+1). Solo creatore o staff.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, pk):
+        lista = get_object_or_404(liste_base_queryset(), pk=pk)
+        if not user_can_edit_lista(request.user, lista):
+            return Response(
+                {'detail': 'Solo il creatore o lo staff possono modificare questa lista.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = VoceListaAppendSerializer(
+            data=request.data,
+            context={'request': request, 'lista': lista},
+        )
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            serializer.save()
+        lista = liste_base_queryset().get(pk=lista.pk)
+        return Response(
+            ListaSerializer(lista, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+def categorie_with_counts():
+    """Annota ogni categoria con il numero di costumi che usano lo slug."""
+    counts = {
+        row['categoria']: row['count']
+        for row in Inventario.objects.values('categoria').annotate(count=Count('id'))
+    }
+    categories = list(Categoria.objects.all())
+    for cat in categories:
+        cat._costumi_count = counts.get(cat.slug, 0)
+    return categories
+
+
+class CategorieListCreateView(APIView):
+    """
+    GET  /api/categorie/
+    POST /api/categorie/  (authenticated)
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        rows = categorie_with_counts()
+        return Response(
+            CategoriaSerializer(rows, many=True, context={'request': request}).data
+        )
+
+    def post(self, request):
+        serializer = CategoriaWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        categoria = serializer.save()
+        categoria._costumi_count = 0
+        return Response(
+            CategoriaSerializer(categoria, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class CategoriaDetailView(APIView):
+    """
+    GET/PATCH/DELETE /api/categorie/<slug>/
+    PATCH: rinomina (solo nome). DELETE: staff oppure categoria inutilizzata.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self, slug: str) -> Categoria:
+        return get_object_or_404(Categoria, slug=slug)
+
+    def get(self, request, slug):
+        categoria = self.get_object(slug)
+        categoria._costumi_count = Inventario.objects.filter(categoria=categoria.slug).count()
+        return Response(CategoriaSerializer(categoria, context={'request': request}).data)
+
+    def patch(self, request, slug):
+        categoria = self.get_object(slug)
+        serializer = CategoriaWriteSerializer(categoria, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        if 'nome' not in serializer.validated_data:
+            return Response(
+                {'nome': 'Specifica il nuovo nome della categoria.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        categoria = serializer.save()
+        categoria._costumi_count = Inventario.objects.filter(categoria=categoria.slug).count()
+        return Response(CategoriaSerializer(categoria, context={'request': request}).data)
+
+    def delete(self, request, slug):
+        categoria = self.get_object(slug)
+        count = Inventario.objects.filter(categoria=categoria.slug).count()
+        if count > 0 and not request.user.is_staff:
+            return Response(
+                {
+                    'detail': (
+                        'Solo lo staff può eliminare una categoria in uso '
+                        f'({count} costumi).'
+                    ),
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if count > 0:
+            return Response(
+                {
+                    'detail': (
+                        'Impossibile eliminare: ci sono ancora costumi in questa categoria. '
+                        'Spostali prima in un’altra categoria.'
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        categoria.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

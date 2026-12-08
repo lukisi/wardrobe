@@ -1,7 +1,8 @@
 from django.db import transaction
+from django.db.models import Max
 from rest_framework import serializers
 
-from .models import Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import Categoria, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
 
 
 class TagliaStockSerializer(serializers.Serializer):
@@ -46,12 +47,12 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
         ]
 
     def validate_categoria(self, value):
-        valid = {choice.value for choice in Inventario.Categoria}
-        if value not in valid:
+        slug = (value or '').strip()
+        if not slug or not Categoria.objects.filter(slug=slug).exists():
             raise serializers.ValidationError(
-                f'Categoria non valida. Usa una di: {", ".join(sorted(valid))}'
+                'Categoria non valida. Creala dalla sezione Categorie oppure scegline una esistente.'
             )
-        return value
+        return slug
 
     def validate_taglie_stock(self, value):
         if value is None:
@@ -314,4 +315,111 @@ class ListaWriteSerializer(serializers.Serializer):
             instance.save()
             if voci is not serializers.empty:
                 self._sync_voci(instance, voci)
+        return instance
+
+
+class VoceListaAppendSerializer(serializers.Serializer):
+    """Aggiunge una sola voce in coda (ordine = max+1)."""
+
+    costume = serializers.PrimaryKeyRelatedField(queryset=Inventario.objects.all())
+    taglia = serializers.ChoiceField(
+        choices=[(t, t) for t in Inventario.TAGLIE_AMMESSE],
+        required=False,
+        allow_blank=True,
+        default='',
+    )
+    personaggio = serializers.CharField(required=False, allow_blank=True, default='', max_length=160)
+
+    def create(self, validated_data):
+        lista: Lista = self.context['lista']
+        max_ordine = lista.voci.aggregate(m=Max('ordine'))['m']
+        next_ordine = 0 if max_ordine is None else int(max_ordine) + 1
+        return VoceLista.objects.create(
+            lista=lista,
+            costume=validated_data['costume'],
+            taglia=(validated_data.get('taglia') or '').strip().upper(),
+            personaggio=(validated_data.get('personaggio') or '').strip(),
+            ordine=next_ordine,
+        )
+
+
+class CategoriaSerializer(serializers.ModelSerializer):
+    count = serializers.SerializerMethodField()
+    can_delete = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Categoria
+        fields = [
+            'id',
+            'slug',
+            'nome',
+            'ordine',
+            'count',
+            'can_delete',
+            'creata_il',
+            'aggiornata_il',
+        ]
+        read_only_fields = [
+            'id',
+            'slug',
+            'ordine',
+            'count',
+            'can_delete',
+            'creata_il',
+            'aggiornata_il',
+        ]
+
+    def get_count(self, obj) -> int:
+        annotated = getattr(obj, '_costumi_count', None)
+        if annotated is not None:
+            return int(annotated)
+        return Inventario.objects.filter(categoria=obj.slug).count()
+
+    def get_can_delete(self, obj) -> bool:
+        # Eliminabile se inutilizzata; se in uso solo lo staff può tentare
+        # (l'API rifiuta comunque finché ci sono costumi collegati).
+        unused = self.get_count(obj) == 0
+        if unused:
+            return True
+        request = self.context.get('request')
+        return bool(request and request.user.is_authenticated and request.user.is_staff)
+
+
+class CategoriaWriteSerializer(serializers.Serializer):
+    nome = serializers.CharField(max_length=80)
+
+    def validate_nome(self, value):
+        nome = (value or '').strip()
+        if not nome:
+            raise serializers.ValidationError('Il nome della categoria è obbligatorio')
+        return nome
+
+    def _unique_slug(self, nome: str, exclude_pk=None) -> str:
+        base = Categoria.slug_from_nome(nome)
+        slug = base
+        index = 2
+        while True:
+            qs = Categoria.objects.filter(slug=slug)
+            if exclude_pk is not None:
+                qs = qs.exclude(pk=exclude_pk)
+            if not qs.exists():
+                return slug
+            suffix = f'_{index}'
+            slug = f'{base[: max(1, 32 - len(suffix))]}{suffix}'
+            index += 1
+
+    def create(self, validated_data):
+        nome = validated_data['nome']
+        max_ordine = Categoria.objects.aggregate(m=Max('ordine'))['m']
+        ordine = 0 if max_ordine is None else int(max_ordine) + 1
+        return Categoria.objects.create(
+            nome=nome,
+            slug=self._unique_slug(nome),
+            ordine=ordine,
+        )
+
+    def update(self, instance, validated_data):
+        # Rename semplice: solo etichetta, slug invariato (costumi restano validi).
+        instance.nome = validated_data['nome']
+        instance.save(update_fields=['nome', 'aggiornata_il'])
         return instance

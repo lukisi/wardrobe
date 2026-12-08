@@ -15,7 +15,7 @@ from .immagine import (
     ImagePrepareError,
     prepare_costume_image,
 )
-from .models import Inventario, Lista
+from .models import Categoria, Inventario, Lista, VoceLista
 
 
 def _png_bytes(width: int, height: int, color=(10, 20, 30)) -> bytes:
@@ -199,3 +199,140 @@ class ListeApiTests(TestCase):
         delete = self.client.delete(reverse('wardrobe:liste-detail', kwargs={'pk': lista.pk}))
         self.assertEqual(delete.status_code, 403)
         self.assertTrue(Lista.objects.filter(pk=lista.pk).exists())
+
+    def test_append_voce_at_end_with_max_ordine_plus_one(self):
+        lista = Lista.objects.create(nome='Append test', creata_da=self.owner)
+        VoceLista.objects.create(
+            lista=lista,
+            costume=self.costume,
+            personaggio='Primo',
+            ordine=3,
+        )
+        other = Inventario.objects.create(
+            codice='00112',
+            nome='Secondo costume',
+            categoria=Inventario.Categoria.SANTI,
+        )
+        self._auth(self.owner)
+        response = self.client.post(
+            reverse('wardrobe:liste-voce-append', kwargs={'pk': lista.pk}),
+            data={
+                'costume': other.id,
+                'taglia': 'L',
+                'personaggio': 'Secondo',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data['voci_count'], 2)
+        self.assertEqual(data['voci'][-1]['personaggio'], 'Secondo')
+        self.assertEqual(data['voci'][-1]['ordine'], 4)
+        self.assertEqual(data['voci'][-1]['taglia'], 'L')
+
+    def test_append_voce_forbidden_for_non_editor(self):
+        lista = Lista.objects.create(nome='Privata', creata_da=self.owner)
+        self._auth(self.other)
+        response = self.client.post(
+            reverse('wardrobe:liste-voce-append', kwargs={'pk': lista.pk}),
+            data={'costume': self.costume.id},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class CategorieApiTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(username='cat-user', password='pass')
+        self.staff = User.objects.create_user(
+            username='cat-staff',
+            password='pass',
+            is_staff=True,
+        )
+        self.client = APIClient()
+        # Seed migration creates defaults; ensure at least one known row for tests.
+        self.existing, _ = Categoria.objects.get_or_create(
+            slug='profeti',
+            defaults={'nome': 'Profeti', 'ordine': 1},
+        )
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def test_authenticated_can_create_categoria(self):
+        self._auth(self.user)
+        response = self.client.post(
+            reverse('wardrobe:categorie-list-create'),
+            data={'nome': 'Pastori'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data['nome'], 'Pastori')
+        self.assertEqual(data['slug'], 'pastori')
+        self.assertEqual(data['count'], 0)
+        self.assertTrue(data['can_delete'])
+        self.assertTrue(Categoria.objects.filter(slug='pastori').exists())
+
+    def test_rename_categoria_keeps_slug(self):
+        self._auth(self.user)
+        response = self.client.patch(
+            reverse('wardrobe:categorie-detail', kwargs={'slug': self.existing.slug}),
+            data={'nome': 'Profeti Antichi'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['slug'], 'profeti')
+        self.assertEqual(data['nome'], 'Profeti Antichi')
+
+    def test_delete_unused_allowed_for_authenticated(self):
+        Categoria.objects.create(slug='temporanea', nome='Temporanea', ordine=99)
+        self._auth(self.user)
+        response = self.client.delete(
+            reverse('wardrobe:categorie-detail', kwargs={'slug': 'temporanea'}),
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Categoria.objects.filter(slug='temporanea').exists())
+
+    def test_delete_used_forbidden_for_non_staff(self):
+        Inventario.objects.create(
+            codice='00221',
+            nome='Costume categoria',
+            categoria='profeti',
+        )
+        self._auth(self.user)
+        response = self.client.delete(
+            reverse('wardrobe:categorie-detail', kwargs={'slug': 'profeti'}),
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Categoria.objects.filter(slug='profeti').exists())
+
+    def test_new_categoria_usable_on_costume_create(self):
+        self._auth(self.user)
+        created = self.client.post(
+            reverse('wardrobe:categorie-list-create'),
+            data={'nome': 'Angeli'},
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        slug = created.json()['slug']
+
+        costume = self.client.post(
+            reverse('wardrobe:costumi-list-create'),
+            data={
+                'nome': 'Angelo custode',
+                'categoria': slug,
+                'taglie_stock': [{'taglia': 'M', 'quantita': 1}],
+            },
+            format='json',
+        )
+        self.assertEqual(costume.status_code, 201)
+        self.assertEqual(costume.json()['categoria'], slug)
+
+        meta = self.client.get(reverse('wardrobe:costumi-meta'))
+        self.assertEqual(meta.status_code, 200)
+        labels = {row['categoria']: row['label'] for row in meta.json()['categorie']}
+        self.assertEqual(labels.get(slug), 'Angeli')

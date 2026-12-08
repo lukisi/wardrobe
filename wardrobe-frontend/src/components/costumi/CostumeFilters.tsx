@@ -1,9 +1,17 @@
+import { useState } from 'react';
 import {
   Box,
+  Button,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControl,
   FormControlLabel,
+  FormHelperText,
   FormLabel,
+  IconButton,
   Radio,
   RadioGroup,
   Stack,
@@ -12,8 +20,17 @@ import {
   InputAdornment,
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
+import AddIcon from '@mui/icons-material/Add';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import { isAxiosError } from 'axios';
 import type { CostumeCategoria, CostumeTaglia, CostumiMeta } from '../../types';
-import { CATEGORIA_LABELS, CATEGORIA_OPTIONS, TAGLIE_OPTIONS } from '../../constants/costumi';
+import { TAGLIE_OPTIONS, categoriaLabel } from '../../constants/costumi';
+import {
+  createCategoria,
+  deleteCategoria,
+  renameCategoria,
+} from '../../services/categorie';
 
 export type CatalogoFilterMode = 'tutti' | 'periodo';
 
@@ -38,10 +55,7 @@ export const INITIAL_COSTUME_FILTERS: CostumeFiltersState = {
 export function parseCostumeFiltersFromSearch(
   params: URLSearchParams,
 ): { filters: CostumeFiltersState; page: number } {
-  const categoriaRaw = params.get('categoria') ?? '';
-  const categoria = (CATEGORIA_OPTIONS as string[]).includes(categoriaRaw)
-    ? (categoriaRaw as CostumeCategoria)
-    : '';
+  const categoria = (params.get('categoria') ?? '').trim();
   const tagliaRaw = (params.get('taglia') ?? '').toUpperCase();
   const taglia = (TAGLIE_OPTIONS as string[]).includes(tagliaRaw)
     ? (tagliaRaw as CostumeTaglia)
@@ -84,11 +98,96 @@ interface CostumeFiltersProps {
   value: CostumeFiltersState;
   meta: CostumiMeta | null;
   onChange: (next: CostumeFiltersState) => void;
+  onCategorieChanged?: () => void | Promise<void>;
 }
 
-export default function CostumeFilters({ value, meta, onChange }: CostumeFiltersProps) {
-  const countFor = (categoria: CostumeCategoria) =>
-    meta?.categorie.find((c) => c.categoria === categoria)?.count ?? 0;
+type CatDialogMode = 'create' | 'rename' | null;
+
+export default function CostumeFilters({
+  value,
+  meta,
+  onChange,
+  onCategorieChanged,
+}: CostumeFiltersProps) {
+  const categorie = meta?.categorie ?? [];
+  const labels = Object.fromEntries(categorie.map((c) => [c.categoria, c.label]));
+
+  const [dialogMode, setDialogMode] = useState<CatDialogMode>(null);
+  const [dialogNome, setDialogNome] = useState('');
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [dialogBusy, setDialogBusy] = useState(false);
+  const [renameSlug, setRenameSlug] = useState<string | null>(null);
+
+  const openCreate = () => {
+    setDialogMode('create');
+    setDialogNome('');
+    setDialogError(null);
+    setRenameSlug(null);
+  };
+
+  const openRename = (slug: string) => {
+    setDialogMode('rename');
+    setRenameSlug(slug);
+    setDialogNome(categoriaLabel(slug, labels));
+    setDialogError(null);
+  };
+
+  const closeDialog = () => {
+    if (dialogBusy) return;
+    setDialogMode(null);
+    setRenameSlug(null);
+    setDialogError(null);
+  };
+
+  const handleDialogSubmit = async () => {
+    const nome = dialogNome.trim();
+    if (!nome) {
+      setDialogError('Il nome è obbligatorio');
+      return;
+    }
+    setDialogBusy(true);
+    setDialogError(null);
+    try {
+      if (dialogMode === 'create') {
+        const created = await createCategoria({ nome });
+        await onCategorieChanged?.();
+        onChange({ ...value, categoria: created.slug });
+      } else if (dialogMode === 'rename' && renameSlug) {
+        await renameCategoria(renameSlug, { nome });
+        await onCategorieChanged?.();
+      }
+      setDialogMode(null);
+      setRenameSlug(null);
+    } catch (err: unknown) {
+      if (isAxiosError(err) && err.response?.data) {
+        const data = err.response.data as Record<string, unknown>;
+        if (typeof data.detail === 'string') setDialogError(data.detail);
+        else if (Array.isArray(data.nome) && data.nome[0]) setDialogError(String(data.nome[0]));
+        else setDialogError('Operazione non riuscita');
+      } else {
+        setDialogError('Operazione non riuscita');
+      }
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleDelete = async (slug: string, label: string) => {
+    if (!window.confirm(`Eliminare la categoria «${label}»?`)) return;
+    try {
+      await deleteCategoria(slug);
+      if (value.categoria === slug) {
+        onChange({ ...value, categoria: '' });
+      }
+      await onCategorieChanged?.();
+    } catch (err: unknown) {
+      const message =
+        isAxiosError(err) && typeof err.response?.data?.detail === 'string'
+          ? err.response.data.detail
+          : 'Impossibile eliminare la categoria';
+      window.alert(message);
+    }
+  };
 
   return (
     <Stack spacing={3}>
@@ -113,9 +212,18 @@ export default function CostumeFilters({ value, meta, onChange }: CostumeFilters
       </Box>
 
       <Box>
-        <Typography variant="subtitle2" sx={{ mb: 1 }}>
-          Categoria
-        </Typography>
+        <Stack
+          direction="row"
+          alignItems="center"
+          justifyContent="space-between"
+          spacing={1}
+          sx={{ mb: 1 }}
+        >
+          <Typography variant="subtitle2">Categorie</Typography>
+          <Button size="small" startIcon={<AddIcon />} onClick={openCreate}>
+            Nuova categoria
+          </Button>
+        </Stack>
         <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Chip
             label={`Tutte${meta ? ` (${meta.totale})` : ''}`}
@@ -123,16 +231,49 @@ export default function CostumeFilters({ value, meta, onChange }: CostumeFilters
             variant={value.categoria === '' ? 'filled' : 'outlined'}
             onClick={() => onChange({ ...value, categoria: '' })}
           />
-          {CATEGORIA_OPTIONS.map((categoria) => (
-            <Chip
-              key={categoria}
-              label={`${CATEGORIA_LABELS[categoria]}${meta ? ` (${countFor(categoria)})` : ''}`}
-              color={value.categoria === categoria ? 'primary' : 'default'}
-              variant={value.categoria === categoria ? 'filled' : 'outlined'}
-              onClick={() => onChange({ ...value, categoria })}
-            />
-          ))}
+          {categorie.map((cat) => {
+            const selected = value.categoria === cat.categoria;
+            return (
+              <Chip
+                key={cat.categoria}
+                label={`${cat.label} (${cat.count})`}
+                color={selected ? 'primary' : 'default'}
+                variant={selected ? 'filled' : 'outlined'}
+                onClick={() => onChange({ ...value, categoria: cat.categoria })}
+                onDelete={selected ? () => openRename(cat.categoria) : undefined}
+                deleteIcon={
+                  selected ? (
+                    <EditOutlinedIcon fontSize="small" aria-label="rinomina categoria" />
+                  ) : undefined
+                }
+              />
+            );
+          })}
         </Stack>
+        {value.categoria && (
+          <Stack direction="row" spacing={0.5} sx={{ mt: 1 }} useFlexGap flexWrap="wrap">
+            <IconButton
+              size="small"
+              aria-label="rinomina categoria"
+              onClick={() => openRename(value.categoria)}
+            >
+              <EditOutlinedIcon fontSize="small" />
+            </IconButton>
+            <IconButton
+              size="small"
+              aria-label="elimina categoria"
+              color="error"
+              onClick={() =>
+                void handleDelete(value.categoria, categoriaLabel(value.categoria, labels))
+              }
+            >
+              <DeleteOutlineIcon fontSize="small" />
+            </IconButton>
+            <Typography variant="caption" color="text.secondary" sx={{ alignSelf: 'center' }}>
+              Rinomina o elimina la categoria selezionata
+            </Typography>
+          </Stack>
+        )}
       </Box>
 
       <Box>
@@ -206,6 +347,54 @@ export default function CostumeFilters({ value, meta, onChange }: CostumeFilters
           />
         </Stack>
       )}
+
+      <Dialog open={dialogMode !== null} onClose={closeDialog} maxWidth="xs" fullWidth>
+        <DialogTitle>
+          {dialogMode === 'create' ? 'Nuova categoria' : 'Rinomina categoria'}
+        </DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            fullWidth
+            size="small"
+            label="Nome"
+            value={dialogNome}
+            onChange={(e) => setDialogNome(e.target.value)}
+            sx={{ mt: 1 }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleDialogSubmit();
+              }
+            }}
+          />
+          {dialogError && (
+            <FormHelperText error sx={{ mt: 1 }}>
+              {dialogError}
+            </FormHelperText>
+          )}
+        </DialogContent>
+        <DialogActions
+          sx={{
+            px: 3,
+            py: 2,
+            flexDirection: { xs: 'column-reverse', sm: 'row' },
+            '& > :not(style)': { width: { xs: '100%', sm: 'auto' }, m: '0 !important' },
+            gap: 1,
+          }}
+        >
+          <Button onClick={closeDialog} disabled={dialogBusy}>
+            Annulla
+          </Button>
+          <Button
+            variant="contained"
+            onClick={() => void handleDialogSubmit()}
+            disabled={dialogBusy}
+          >
+            {dialogMode === 'create' ? 'Crea' : 'Salva'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 }

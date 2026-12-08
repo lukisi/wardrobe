@@ -2,11 +2,23 @@ export interface AuthUser {
   username: string;
 }
 
-export type CostumeCategoria =
-  | 'presepe_vivente'
-  | 'profeti'
-  | 'santi'
-  | 'apostoli';
+/** Slug categoria (dinamico via /api/categorie/). */
+export type CostumeCategoria = string;
+
+export interface Categoria {
+  id: number;
+  slug: string;
+  nome: string;
+  ordine: number;
+  count: number;
+  can_delete: boolean;
+  creata_il: string;
+  aggiornata_il: string;
+}
+
+export interface CategoriaWritePayload {
+  nome: string;
+}
 
 export type CostumeTaglia = 'S' | 'M' | 'L' | 'XL';
 

@@ -3,7 +3,15 @@ from django.contrib import admin
 from django.utils.html import format_html
 
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import Categoria, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+
+
+@admin.register(Categoria)
+class CategoriaAdmin(admin.ModelAdmin):
+    list_display = ('slug', 'nome', 'ordine', 'creata_il', 'aggiornata_il')
+    search_fields = ('slug', 'nome')
+    ordering = ('ordine', 'nome', 'slug')
+    prepopulated_fields = {'slug': ('nome',)}
 
 
 class InventarioTagliaInline(admin.TabularInline):

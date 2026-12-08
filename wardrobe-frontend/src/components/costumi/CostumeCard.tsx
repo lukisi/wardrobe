@@ -1,6 +1,8 @@
 import {
+  Button,
   Card,
   CardActionArea,
+  CardActions,
   CardContent,
   CardMedia,
   Chip,
@@ -9,17 +11,25 @@ import {
   Box,
   Skeleton,
 } from '@mui/material';
+import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
 import type { Costume } from '../../types';
-import { CATEGORIA_LABELS, formatTaglieStock } from '../../constants/costumi';
+import { categoriaLabel, formatTaglieStock } from '../../constants/costumi';
 import { PLACEHOLDER_IMAGE } from '../../constants/immagine';
 import { useCostumeImageUrl } from '../../hooks/useCostumeImageUrl';
 
 interface CostumeCardProps {
   costume: Costume;
   onClick: (costume: Costume) => void;
+  onAggiungiALista?: (costume: Costume) => void;
+  categoriaLabels?: Record<string, string> | null;
 }
 
-export default function CostumeCard({ costume, onClick }: CostumeCardProps) {
+export default function CostumeCard({
+  costume,
+  onClick,
+  onAggiungiALista,
+  categoriaLabels,
+}: CostumeCardProps) {
   const { url, loading } = useCostumeImageUrl(costume.id, costume.has_immagine);
   const taglieLabel = formatTaglieStock(costume.taglie_stock);
 
@@ -41,7 +51,7 @@ export default function CostumeCard({ costume, onClick }: CostumeCardProps) {
     >
       <CardActionArea
         onClick={() => onClick(costume)}
-        sx={{ height: '100%', alignItems: 'stretch', display: 'flex', flexDirection: 'column' }}
+        sx={{ flexGrow: 1, alignItems: 'stretch', display: 'flex', flexDirection: 'column' }}
       >
         {loading && costume.has_immagine ? (
           <Skeleton variant="rectangular" height={220} animation="wave" />
@@ -68,7 +78,7 @@ export default function CostumeCard({ costume, onClick }: CostumeCardProps) {
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', mb: 1.5 }}>
             <Chip
               size="small"
-              label={CATEGORIA_LABELS[costume.categoria] ?? costume.categoria}
+              label={categoriaLabel(costume.categoria, categoriaLabels)}
               color="primary"
               variant="outlined"
             />
@@ -89,6 +99,22 @@ export default function CostumeCard({ costume, onClick }: CostumeCardProps) {
           </Box>
         </CardContent>
       </CardActionArea>
+      {onAggiungiALista && (
+        <CardActions sx={{ px: 1.5, pb: 1.5, pt: 0 }}>
+          <Button
+            size="small"
+            startIcon={<PlaylistAddIcon />}
+            onClick={(e) => {
+              e.stopPropagation();
+              onAggiungiALista(costume);
+            }}
+            fullWidth
+            sx={{ justifyContent: { xs: 'center', sm: 'flex-start' } }}
+          >
+            Aggiungi a lista
+          </Button>
+        </CardActions>
+      )}
     </Card>
   );
 }
