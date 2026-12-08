@@ -141,7 +141,7 @@ export default function Prenotazioni() {
         useFlexGap
         flexWrap="wrap"
       >
-        <FormControl size="small" sx={{ minWidth: 140 }}>
+        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 140 }, flex: { xs: '1 1 100%', sm: '0 0 auto' } }}>
           <InputLabel id="filtro-stato">Stato</InputLabel>
           <Select
             labelId="filtro-stato"
@@ -154,7 +154,7 @@ export default function Prenotazioni() {
             <MenuItem value="annullata">Annullate</MenuItem>
           </Select>
         </FormControl>
-        <FormControl size="small" sx={{ minWidth: 120 }}>
+        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 120 }, flex: { xs: '1 1 100%', sm: '0 0 auto' } }}>
           <InputLabel id="filtro-taglia">Taglia</InputLabel>
           <Select
             labelId="filtro-taglia"
@@ -176,6 +176,7 @@ export default function Prenotazioni() {
           type="date"
           value={dal}
           onChange={(e) => setDal(e.target.value)}
+          sx={{ minWidth: { xs: '100%', sm: 'auto' }, flex: { xs: '1 1 100%', sm: '0 0 auto' } }}
           slotProps={{ inputLabel: { shrink: true } }}
         />
         <TextField
@@ -184,6 +185,7 @@ export default function Prenotazioni() {
           type="date"
           value={al}
           onChange={(e) => setAl(e.target.value)}
+          sx={{ minWidth: { xs: '100%', sm: 'auto' }, flex: { xs: '1 1 100%', sm: '0 0 auto' } }}
           slotProps={{ inputLabel: { shrink: true } }}
         />
       </Stack>

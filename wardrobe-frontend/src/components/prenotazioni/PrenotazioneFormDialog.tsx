@@ -268,7 +268,16 @@ export default function PrenotazioneFormDialog({
           )}
         </Stack>
       </DialogContent>
-      <DialogActions sx={{ px: 3, py: 2 }}>
+      <DialogActions
+        sx={{
+          px: 3,
+          py: 2,
+          flexDirection: { xs: 'column-reverse', sm: 'row' },
+          alignItems: 'stretch',
+          gap: 1,
+          '& > :not(style)': { m: '0 !important', width: { xs: '100%', sm: 'auto' } },
+        }}
+      >
         <Button onClick={onClose} disabled={submitting}>
           Annulla
         </Button>

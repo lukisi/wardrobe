@@ -2,7 +2,7 @@ import type {
   CatalogoFilterMode,
   CostumeFiltersState,
 } from '../components/costumi/CostumeFilters';
-import { CATEGORIA_OPTIONS, TAGLIE_OPTIONS } from '../constants/costumi';
+import { TAGLIE_OPTIONS } from '../constants/costumi';
 import type { CostumeCategoria, CostumeTaglia } from '../types';
 
 const STORAGE_KEY = 'wardrobe.catalogFilters';
@@ -20,8 +20,8 @@ function parseMode(value: unknown): CatalogoFilterMode | null {
 }
 
 function parseCategoria(value: unknown): CostumeCategoria | '' {
-  if (typeof value === 'string' && (CATEGORIA_OPTIONS as string[]).includes(value)) {
-    return value as CostumeCategoria;
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
   }
   return '';
 }

@@ -30,6 +30,7 @@ import CostumeFilters, {
 import CostumeFormDialog, {
   type CostumeFormSubmit,
 } from '../components/costumi/CostumeFormDialog';
+import AggiungiAListaDialog from '../components/liste/AggiungiAListaDialog';
 import { PAGE_SIZE } from '../constants/costumi';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
@@ -79,6 +80,13 @@ export default function Costumi() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Costume | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [listaCostume, setListaCostume] = useState<Costume | null>(null);
+  const [listaDialogOpen, setListaDialogOpen] = useState(false);
+
+  const categoriaLabels = useMemo(() => {
+    if (!meta) return null;
+    return Object.fromEntries(meta.categorie.map((c) => [c.categoria, c.label]));
+  }, [meta]);
 
   // Ripristina i filtri salvati se si apre /costumi senza query (es. dalla nav).
   const didHydrateFilters = useRef(false);
@@ -228,6 +236,7 @@ export default function Costumi() {
       onChange={(next) => {
         replaceSearch(next, 1);
       }}
+      onCategorieChanged={loadMeta}
     />
   );
 
@@ -313,9 +322,14 @@ export default function Costumi() {
                   <Grid key={costume.id} size={{ xs: 12, sm: 6, lg: 4 }}>
                     <CostumeCard
                       costume={costume}
+                      categoriaLabels={categoriaLabels}
                       onClick={(item) => {
                         setSelected(item);
                         setDetailOpen(true);
+                      }}
+                      onAggiungiALista={(item) => {
+                        setListaCostume(item);
+                        setListaDialogOpen(true);
                       }}
                     />
                   </Grid>
@@ -373,16 +387,27 @@ export default function Costumi() {
           navigate(`/prenotazioni?${params.toString()}`);
         }}
         deleting={deleting}
+        categoriaLabels={categoriaLabels}
       />
 
       <CostumeFormDialog
         open={formOpen}
         costume={editing}
+        categorie={meta?.categorie ?? null}
         onClose={() => {
           setFormOpen(false);
           setEditing(null);
         }}
         onSubmit={handleFormSubmit}
+      />
+
+      <AggiungiAListaDialog
+        open={listaDialogOpen}
+        costume={listaCostume}
+        onClose={() => {
+          setListaDialogOpen(false);
+          setListaCostume(null);
+        }}
       />
     </Container>
   );

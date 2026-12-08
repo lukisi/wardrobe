@@ -23,6 +23,7 @@ import type {
   CostumeCategoria,
   CostumeTaglia,
   CostumeWritePayload,
+  CostumiMetaCategoria,
   TagliaStock,
 } from '../../types';
 import { CATEGORIA_LABELS, CATEGORIA_OPTIONS, TAGLIE_OPTIONS } from '../../constants/costumi';
@@ -41,6 +42,8 @@ interface CostumeFormDialogProps {
   costume?: Costume | null;
   onClose: () => void;
   onSubmit: (data: CostumeFormSubmit) => Promise<void>;
+  /** Categorie dinamiche da meta/API; se assenti usa il fallback storico. */
+  categorie?: CostumiMetaCategoria[] | null;
 }
 
 type StockForm = Record<CostumeTaglia, string>;
@@ -54,10 +57,10 @@ interface FormState {
 
 const emptyStock = (): StockForm => ({ S: '0', M: '1', L: '0', XL: '0' });
 
-const emptyForm = (): FormState => ({
+const emptyForm = (defaultCategoria: CostumeCategoria = 'presepe_vivente'): FormState => ({
   nome: '',
   descrizione: '',
-  categoria: 'presepe_vivente',
+  categoria: defaultCategoria,
   stock: emptyStock(),
 });
 
@@ -107,9 +110,19 @@ export default function CostumeFormDialog({
   costume = null,
   onClose,
   onSubmit,
+  categorie = null,
 }: CostumeFormDialogProps) {
   const isEdit = Boolean(costume);
-  const [form, setForm] = useState<FormState>(emptyForm);
+  const categoriaOptions =
+    categorie && categorie.length > 0
+      ? categorie.map((c) => ({ value: c.categoria, label: c.label }))
+      : CATEGORIA_OPTIONS.map((key) => ({
+          value: key,
+          label: CATEGORIA_LABELS[key] ?? key,
+        }));
+  const defaultCategoria = categoriaOptions[0]?.value ?? 'presepe_vivente';
+
+  const [form, setForm] = useState<FormState>(() => emptyForm(defaultCategoria));
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [removeImage, setRemoveImage] = useState(false);
@@ -124,14 +137,14 @@ export default function CostumeFormDialog({
 
   useEffect(() => {
     if (!open) return;
-    setForm(costume ? costumeToForm(costume) : emptyForm());
+    setForm(costume ? costumeToForm(costume) : emptyForm(defaultCategoria));
     setImageFile(null);
     setPreviewUrl(null);
     setRemoveImage(false);
     setError(null);
     setLoading(false);
     setProcessingImage(false);
-  }, [open, costume]);
+  }, [open, costume, defaultCategoria]);
 
   useEffect(() => {
     if (!imageFile) {
@@ -231,14 +244,18 @@ export default function CostumeFormDialog({
             select
             label="Categoria"
             fullWidth
-            value={form.categoria}
+            value={
+              categoriaOptions.some((c) => c.value === form.categoria)
+                ? form.categoria
+                : (categoriaOptions[0]?.value ?? '')
+            }
             onChange={(e) =>
               setForm((p) => ({ ...p, categoria: e.target.value as CostumeCategoria }))
             }
           >
-            {CATEGORIA_OPTIONS.map((key) => (
-              <MenuItem key={key} value={key}>
-                {CATEGORIA_LABELS[key]}
+            {categoriaOptions.map((opt) => (
+              <MenuItem key={opt.value} value={opt.value}>
+                {opt.label}
               </MenuItem>
             ))}
           </TextField>
@@ -348,7 +365,16 @@ export default function CostumeFormDialog({
         </Stack>
       </DialogContent>
 
-      <DialogActions sx={{ px: 3, py: 2 }}>
+      <DialogActions
+        sx={{
+          px: 3,
+          py: 2,
+          flexDirection: { xs: 'column-reverse', sm: 'row' },
+          alignItems: 'stretch',
+          gap: 1,
+          '& > :not(style)': { m: '0 !important', width: { xs: '100%', sm: 'auto' } },
+        }}
+      >
         <Button onClick={onClose} disabled={loading || processingImage}>
           Annulla
         </Button>

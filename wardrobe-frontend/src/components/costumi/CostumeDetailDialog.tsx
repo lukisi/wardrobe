@@ -17,7 +17,7 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import type { Costume } from '../../types';
 import {
-  CATEGORIA_LABELS,
+  categoriaLabel,
   formatTaglieStock,
   hasStockInMagazzino,
 } from '../../constants/costumi';
@@ -31,6 +31,7 @@ interface CostumeDetailDialogProps {
   onDelete: (costume: Costume) => void;
   onPrenota?: (costume: Costume) => void;
   deleting?: boolean;
+  categoriaLabels?: Record<string, string> | null;
 }
 
 export default function CostumeDetailDialog({
@@ -41,6 +42,7 @@ export default function CostumeDetailDialog({
   onDelete,
   onPrenota,
   deleting = false,
+  categoriaLabels,
 }: CostumeDetailDialogProps) {
   const { url, loading } = useCostumeImageUrl(
     open ? costume?.id : null,
@@ -116,7 +118,7 @@ export default function CostumeDetailDialog({
             <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 2 }}>
               <Chip
                 size="small"
-                label={CATEGORIA_LABELS[costume.categoria] ?? costume.categoria}
+                label={categoriaLabel(costume.categoria, categoriaLabels)}
                 color="primary"
                 variant="outlined"
               />
@@ -139,7 +141,20 @@ export default function CostumeDetailDialog({
           </Box>
         </Stack>
       </DialogContent>
-      <DialogActions sx={{ px: 3, py: 2 }}>
+      <DialogActions
+        sx={{
+          px: 3,
+          py: 2,
+          flexDirection: { xs: 'column', sm: 'row' },
+          alignItems: 'stretch',
+          justifyContent: { sm: 'flex-start' },
+          gap: 1,
+          '& > :not(style)': {
+            m: '0 !important',
+            width: { xs: '100%', sm: 'auto' },
+          },
+        }}
+      >
         <Button
           color="error"
           startIcon={<DeleteOutlineIcon />}
@@ -148,7 +163,7 @@ export default function CostumeDetailDialog({
         >
           Elimina
         </Button>
-        <Box sx={{ flex: 1 }} />
+        <Box sx={{ display: { xs: 'none', sm: 'block' }, flex: 1 }} />
         <Button onClick={onClose}>Chiudi</Button>
         {onPrenota && (
           <Button

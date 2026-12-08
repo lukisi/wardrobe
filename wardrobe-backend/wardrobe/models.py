@@ -1,9 +1,49 @@
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Sum
+from django.utils.text import slugify
+
+
+class Categoria(models.Model):
+    """Categoria dinamica dell'inventario costumi."""
+
+    slug = models.SlugField(
+        max_length=32,
+        unique=True,
+        help_text='Chiave stabile usata in Inventario.categoria',
+    )
+    nome = models.CharField(
+        max_length=80,
+        help_text='Etichetta mostrata in UI',
+    )
+    ordine = models.PositiveIntegerField(default=0)
+    creata_il = models.DateTimeField(auto_now_add=True)
+    aggiornata_il = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Categoria'
+        verbose_name_plural = 'Categorie'
+        ordering = ['ordine', 'nome', 'slug']
+
+    def __str__(self):
+        return self.nome
+
+    @staticmethod
+    def slug_from_nome(nome: str) -> str:
+        base = slugify(nome, allow_unicode=False).replace('-', '_')[:32].strip('_')
+        return base or 'categoria'
+
+    def clean(self):
+        nome = (self.nome or '').strip()
+        if not nome:
+            raise ValidationError({'nome': 'Il nome della categoria è obbligatorio'})
+        self.nome = nome
+        if not self.slug:
+            self.slug = self.slug_from_nome(nome)
 
 
 class Inventario(models.Model):
+    # Valori storici (pre-Categoria dinamica); tenuti per seed/migrazioni/test.
     class Categoria(models.TextChoices):
         PRESEPE_VIVENTE = 'presepe_vivente', 'Presepe Vivente'
         PROFETI = 'profeti', 'Profeti'
@@ -30,9 +70,8 @@ class Inventario(models.Model):
     )
     categoria = models.CharField(
         max_length=32,
-        choices=Categoria.choices,
         db_index=True,
-        help_text='Categoria del costume',
+        help_text='Slug della categoria (tabella Categoria)',
     )
     immagine = models.BinaryField(
         null=True,

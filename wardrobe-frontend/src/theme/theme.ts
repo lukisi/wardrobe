@@ -63,6 +63,15 @@ const theme = createTheme({
         },
       },
     },
+    MuiDialogActions: {
+      styleOverrides: {
+        root: {
+          flexWrap: 'wrap',
+          gap: 8,
+          rowGap: 8,
+        },
+      },
+    },
   },
 });
 
