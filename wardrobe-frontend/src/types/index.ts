@@ -1,17 +1,62 @@
+export type UserRole = 'amministratore' | 'gestore_costumi' | 'collaboratore';
+
 export interface AuthUser {
   username: string;
   can_manage_costumi?: boolean;
+  can_manage_users?: boolean;
+  ruolo?: UserRole;
+  ruolo_label?: string;
   is_staff?: boolean;
   is_superuser?: boolean;
   id?: number;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
 }
 
 export interface MeResponse {
   id: number;
   username: string;
+  first_name: string;
+  last_name: string;
+  email: string;
   is_staff: boolean;
   is_superuser: boolean;
+  ruolo: UserRole;
+  ruolo_label: string;
   can_manage_costumi: boolean;
+  can_manage_users: boolean;
+}
+
+export interface Utente {
+  id: number;
+  username: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  is_active: boolean;
+  ruolo: UserRole;
+  ruolo_label: string;
+  is_staff: boolean;
+  is_superuser: boolean;
+  is_privileged: boolean;
+  date_joined: string;
+}
+
+export interface UtenteWritePayload {
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  ruolo?: UserRole;
+  password?: string;
+  is_active?: boolean;
+}
+
+export interface RuoloLegenda {
+  ruolo: UserRole;
+  label: string;
+  descrizione: string;
 }
 
 export interface FotoCostume {
