@@ -3,10 +3,14 @@ from django.urls import path
 from .views import (
     HealthView,
     LoginView,
+    MeView,
     CostumiListCreateView,
     CostumiDetailView,
     CostumiMetaView,
     CostumeImageView,
+    CostumeFotoListCreateView,
+    CostumeFotoDetailView,
+    CostumeFotoPrincipaleView,
     CostumeDisponibilitaView,
     InventarioListView,
     InventarioCreateView,
@@ -25,10 +29,22 @@ app_name = 'wardrobe'
 urlpatterns = [
     path('health/', HealthView.as_view(), name='health'),
     path('login/', LoginView.as_view(), name='login'),
+    path('me/', MeView.as_view(), name='me'),
 
     path('costumi/', CostumiListCreateView.as_view(), name='costumi-list-create'),
     path('costumi/meta/', CostumiMetaView.as_view(), name='costumi-meta'),
     path('costumi/<int:pk>/immagine/', CostumeImageView.as_view(), name='costumi-immagine'),
+    path('costumi/<int:pk>/foto/', CostumeFotoListCreateView.as_view(), name='costumi-foto-list-create'),
+    path(
+        'costumi/<int:pk>/foto/<int:foto_id>/principale/',
+        CostumeFotoPrincipaleView.as_view(),
+        name='costumi-foto-principale',
+    ),
+    path(
+        'costumi/<int:pk>/foto/<int:foto_id>/',
+        CostumeFotoDetailView.as_view(),
+        name='costumi-foto-detail',
+    ),
     path('costumi/<int:pk>/disponibilita/', CostumeDisponibilitaView.as_view(), name='costumi-disponibilita'),
     path('costumi/<int:pk>/', CostumiDetailView.as_view(), name='costumi-detail'),
 

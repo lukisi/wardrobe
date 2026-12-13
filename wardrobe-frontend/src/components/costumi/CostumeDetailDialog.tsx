@@ -2,7 +2,6 @@ import {
   Box,
   Button,
   Chip,
-  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -21,16 +20,17 @@ import {
   formatTaglieStock,
   hasStockInMagazzino,
 } from '../../constants/costumi';
-import { useCostumeImageUrl } from '../../hooks/useCostumeImageUrl';
+import CostumeFotoCarousel from './CostumeFotoCarousel';
 
 interface CostumeDetailDialogProps {
   costume: Costume | null;
   open: boolean;
   onClose: () => void;
-  onEdit: (costume: Costume) => void;
-  onDelete: (costume: Costume) => void;
+  onEdit?: (costume: Costume) => void;
+  onDelete?: (costume: Costume) => void;
   onPrenota?: (costume: Costume) => void;
   deleting?: boolean;
+  canManage?: boolean;
   categoriaLabels?: Record<string, string> | null;
 }
 
@@ -42,16 +42,13 @@ export default function CostumeDetailDialog({
   onDelete,
   onPrenota,
   deleting = false,
+  canManage = false,
   categoriaLabels,
 }: CostumeDetailDialogProps) {
-  const { url, loading } = useCostumeImageUrl(
-    open ? costume?.id : null,
-    Boolean(open && costume?.has_immagine),
-  );
-
   if (!costume) return null;
 
   const taglieLabel = formatTaglieStock(costume.taglie_stock);
+  const foto = costume.foto ?? [];
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
@@ -67,49 +64,29 @@ export default function CostumeDetailDialog({
           spacing={3}
           alignItems={{ xs: 'stretch', sm: 'flex-start' }}
         >
-          {costume.has_immagine ? (
-            <Box
-              sx={{
-                width: { xs: '100%', sm: 260 },
-                minHeight: 220,
-                borderRadius: 2,
-                bgcolor: 'grey.200',
-                display: 'grid',
-                placeItems: 'center',
-                overflow: 'hidden',
-              }}
-            >
-              {loading || !url ? (
-                <CircularProgress size={28} />
-              ) : (
-                <Box
-                  component="img"
-                  src={url}
-                  alt={costume.nome}
-                  sx={{
-                    width: '100%',
-                    maxHeight: 360,
-                    objectFit: 'cover',
-                    display: 'block',
-                  }}
-                />
-              )}
-            </Box>
-          ) : (
-            <Box
-              sx={{
-                width: { xs: '100%', sm: 260 },
-                height: 260,
-                borderRadius: 2,
-                bgcolor: 'grey.200',
-                display: 'grid',
-                placeItems: 'center',
-                color: 'text.secondary',
-              }}
-            >
-              Nessuna immagine
-            </Box>
-          )}
+          <Box sx={{ width: { xs: '100%', sm: 280 }, flexShrink: 0 }}>
+            {costume.has_immagine || foto.length > 0 ? (
+              <CostumeFotoCarousel
+                costumeId={costume.id}
+                foto={foto}
+                costumeNome={costume.nome}
+              />
+            ) : (
+              <Box
+                sx={{
+                  width: '100%',
+                  height: 260,
+                  borderRadius: 2,
+                  bgcolor: 'grey.200',
+                  display: 'grid',
+                  placeItems: 'center',
+                  color: 'text.secondary',
+                }}
+              >
+                Nessuna immagine
+              </Box>
+            )}
+          </Box>
 
           <Box sx={{ flex: 1 }}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -155,17 +132,19 @@ export default function CostumeDetailDialog({
           },
         }}
       >
-        <Button
-          color="error"
-          startIcon={<DeleteOutlineIcon />}
-          onClick={() => onDelete(costume)}
-          disabled={deleting}
-        >
-          Elimina
-        </Button>
+        {canManage && onDelete && (
+          <Button
+            color="error"
+            startIcon={<DeleteOutlineIcon />}
+            onClick={() => onDelete(costume)}
+            disabled={deleting}
+          >
+            Elimina
+          </Button>
+        )}
         <Box sx={{ display: { xs: 'none', sm: 'block' }, flex: 1 }} />
         <Button onClick={onClose}>Chiudi</Button>
-        {onPrenota && (
+        {canManage && onPrenota && (
           <Button
             variant="outlined"
             startIcon={<EventAvailableIcon />}
@@ -175,9 +154,11 @@ export default function CostumeDetailDialog({
             Prenota
           </Button>
         )}
-        <Button variant="contained" startIcon={<EditIcon />} onClick={() => onEdit(costume)}>
-          Modifica
-        </Button>
+        {canManage && onEdit && (
+          <Button variant="contained" startIcon={<EditIcon />} onClick={() => onEdit(costume)}>
+            Modifica
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
   );

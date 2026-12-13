@@ -3,6 +3,7 @@ from io import BytesIO
 from unittest import mock
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
@@ -15,7 +16,8 @@ from .immagine import (
     ImagePrepareError,
     prepare_costume_image,
 )
-from .models import Categoria, Inventario, Lista, VoceLista
+from .models import Categoria, FotoCostume, Inventario, Lista, VoceLista
+from .permissions import GESTISCE_COSTUMI_CODENAME, GESTORI_COSTUMI_GROUP
 
 
 def _png_bytes(width: int, height: int, color=(10, 20, 30)) -> bytes:
@@ -23,6 +25,18 @@ def _png_bytes(width: int, height: int, color=(10, 20, 30)) -> bytes:
     buf = BytesIO()
     img.save(buf, format='PNG')
     return buf.getvalue()
+
+
+def grant_gestore(user):
+    """Add user to Gestori costumi (permission from migration 0011)."""
+    group, _ = Group.objects.get_or_create(name=GESTORI_COSTUMI_GROUP)
+    perm = Permission.objects.get(
+        content_type__app_label='wardrobe',
+        codename=GESTISCE_COSTUMI_CODENAME,
+    )
+    group.permissions.add(perm)
+    user.groups.add(group)
+    return user
 
 
 class HealthEndpointTests(TestCase):
@@ -66,7 +80,7 @@ class PrepareCostumeImageTests(TestCase):
 class CostumeImageUploadTests(TestCase):
     def setUp(self):
         User = get_user_model()
-        self.user = User.objects.create_user(username='foto', password='foto-pass')
+        self.user = grant_gestore(User.objects.create_user(username='foto', password='foto-pass'))
         self.costume = Inventario.objects.create(
             codice='00999',
             nome='Costume test foto',
@@ -85,10 +99,66 @@ class CostumeImageUploadTests(TestCase):
             format='multipart',
         )
         self.assertEqual(response.status_code, 200)
-        self.costume.refresh_from_db()
-        self.assertEqual(self.costume.immagine_content_type, 'image/jpeg')
-        with Image.open(BytesIO(bytes(self.costume.immagine))) as img:
+        self.assertTrue(response.json()['has_immagine'])
+        foto = FotoCostume.objects.get(costume=self.costume, ordine=0)
+        self.assertEqual(foto.immagine_content_type, 'image/jpeg')
+        with Image.open(BytesIO(bytes(foto.immagine))) as img:
             self.assertEqual(max(img.size), IMMAGINE_MAX_EDGE)
+
+    def test_multi_foto_add_set_principale_delete(self):
+        client = APIClient()
+        token = RefreshToken.for_user(self.user)
+        client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+        first = SimpleUploadedFile('a.png', _png_bytes(100, 80, (1, 2, 3)), content_type='image/png')
+        second = SimpleUploadedFile('b.png', _png_bytes(120, 90, (4, 5, 6)), content_type='image/png')
+
+        r1 = client.post(
+            reverse('wardrobe:costumi-foto-list-create', kwargs={'pk': self.costume.pk}),
+            data={'file': first},
+            format='multipart',
+        )
+        self.assertEqual(r1.status_code, 201)
+        self.assertEqual(r1.json()['ordine'], 0)
+        self.assertTrue(r1.json()['is_principale'])
+        foto1_id = r1.json()['id']
+
+        r2 = client.post(
+            reverse('wardrobe:costumi-foto-list-create', kwargs={'pk': self.costume.pk}),
+            data={'file': second},
+            format='multipart',
+        )
+        self.assertEqual(r2.status_code, 201)
+        self.assertEqual(r2.json()['ordine'], 1)
+        foto2_id = r2.json()['id']
+
+        set_prin = client.post(
+            reverse(
+                'wardrobe:costumi-foto-principale',
+                kwargs={'pk': self.costume.pk, 'foto_id': foto2_id},
+            ),
+        )
+        self.assertEqual(set_prin.status_code, 200)
+        foto_ids = [f['id'] for f in set_prin.json()['foto']]
+        self.assertEqual(foto_ids[0], foto2_id)
+        self.assertTrue(set_prin.json()['foto'][0]['is_principale'])
+
+        # Legacy thumbnail endpoint serves principale
+        thumb = client.get(reverse('wardrobe:costumi-immagine', kwargs={'pk': self.costume.pk}))
+        self.assertEqual(thumb.status_code, 200)
+        self.assertEqual(thumb['Content-Type'], 'image/jpeg')
+
+        delete = client.delete(
+            reverse(
+                'wardrobe:costumi-foto-detail',
+                kwargs={'pk': self.costume.pk, 'foto_id': foto2_id},
+            ),
+        )
+        self.assertEqual(delete.status_code, 204)
+        remaining = list(FotoCostume.objects.filter(costume=self.costume).order_by('ordine'))
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0].pk, foto1_id)
+        self.assertEqual(remaining[0].ordine, 0)
 
 
 class ListeApiTests(TestCase):
@@ -244,12 +314,13 @@ class ListeApiTests(TestCase):
 class CategorieApiTests(TestCase):
     def setUp(self):
         User = get_user_model()
-        self.user = User.objects.create_user(username='cat-user', password='pass')
+        self.user = grant_gestore(User.objects.create_user(username='cat-user', password='pass'))
         self.staff = User.objects.create_user(
             username='cat-staff',
             password='pass',
             is_staff=True,
         )
+        self.limited = User.objects.create_user(username='cat-limited', password='pass')
         self.client = APIClient()
         # Seed migration creates defaults; ensure at least one known row for tests.
         self.existing, _ = Categoria.objects.get_or_create(
@@ -261,7 +332,7 @@ class CategorieApiTests(TestCase):
         token = RefreshToken.for_user(user)
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
 
-    def test_authenticated_can_create_categoria(self):
+    def test_gestore_can_create_categoria(self):
         self._auth(self.user)
         response = self.client.post(
             reverse('wardrobe:categorie-list-create'),
@@ -288,7 +359,7 @@ class CategorieApiTests(TestCase):
         self.assertEqual(data['slug'], 'profeti')
         self.assertEqual(data['nome'], 'Profeti Antichi')
 
-    def test_delete_unused_allowed_for_authenticated(self):
+    def test_delete_unused_allowed_for_gestore(self):
         Categoria.objects.create(slug='temporanea', nome='Temporanea', ordine=99)
         self._auth(self.user)
         response = self.client.delete(
@@ -297,7 +368,7 @@ class CategorieApiTests(TestCase):
         self.assertEqual(response.status_code, 204)
         self.assertFalse(Categoria.objects.filter(slug='temporanea').exists())
 
-    def test_delete_used_forbidden_for_non_staff(self):
+    def test_delete_used_returns_400_for_gestore(self):
         Inventario.objects.create(
             codice='00221',
             nome='Costume categoria',
@@ -307,8 +378,17 @@ class CategorieApiTests(TestCase):
         response = self.client.delete(
             reverse('wardrobe:categorie-detail', kwargs={'slug': 'profeti'}),
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 400)
         self.assertTrue(Categoria.objects.filter(slug='profeti').exists())
+
+    def test_limited_user_cannot_create_categoria(self):
+        self._auth(self.limited)
+        response = self.client.post(
+            reverse('wardrobe:categorie-list-create'),
+            data={'nome': 'Hack'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
 
     def test_new_categoria_usable_on_costume_create(self):
         self._auth(self.user)
@@ -336,3 +416,130 @@ class CategorieApiTests(TestCase):
         self.assertEqual(meta.status_code, 200)
         labels = {row['categoria']: row['label'] for row in meta.json()['categorie']}
         self.assertEqual(labels.get(slug), 'Angeli')
+
+
+class GestoriCostumiPermissionTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.gestore = grant_gestore(
+            User.objects.create_user(username='gestore', password='pass')
+        )
+        self.limited = User.objects.create_user(username='limitato', password='pass')
+        self.staff = User.objects.create_user(
+            username='staffer',
+            password='pass',
+            is_staff=True,
+        )
+        Categoria.objects.get_or_create(
+            slug='santi',
+            defaults={'nome': 'Santi', 'ordine': 2},
+        )
+        self.costume = Inventario.objects.create(
+            codice='00333',
+            nome='Costume permessi',
+            categoria='santi',
+        )
+        from .models import InventarioTaglia
+        InventarioTaglia.objects.create(costume=self.costume, taglia='M', quantita=2)
+        self.client = APIClient()
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def test_me_exposes_can_manage_costumi(self):
+        self._auth(self.gestore)
+        ok = self.client.get(reverse('wardrobe:me'))
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.json()['can_manage_costumi'])
+        self.assertEqual(ok.json()['username'], 'gestore')
+
+        self._auth(self.limited)
+        limited = self.client.get(reverse('wardrobe:me'))
+        self.assertEqual(limited.status_code, 200)
+        self.assertFalse(limited.json()['can_manage_costumi'])
+
+        self._auth(self.staff)
+        staff = self.client.get(reverse('wardrobe:me'))
+        self.assertTrue(staff.json()['can_manage_costumi'])
+
+    def test_limited_can_view_costumi_but_not_create(self):
+        self._auth(self.limited)
+        listing = self.client.get(reverse('wardrobe:costumi-list-create'))
+        self.assertEqual(listing.status_code, 200)
+
+        created = self.client.post(
+            reverse('wardrobe:costumi-list-create'),
+            data={
+                'nome': 'Hack costume',
+                'categoria': 'santi',
+                'taglie_stock': [{'taglia': 'S', 'quantita': 1}],
+            },
+            format='json',
+        )
+        self.assertEqual(created.status_code, 403)
+
+    def test_limited_cannot_upload_foto_or_prenotare(self):
+        self._auth(self.limited)
+        upload = SimpleUploadedFile('x.png', _png_bytes(40, 40), content_type='image/png')
+        foto = self.client.post(
+            reverse('wardrobe:costumi-foto-list-create', kwargs={'pk': self.costume.pk}),
+            data={'file': upload},
+            format='multipart',
+        )
+        self.assertEqual(foto.status_code, 403)
+
+        prenota = self.client.post(
+            reverse('wardrobe:prenotazioni-list-create'),
+            data={
+                'costume': self.costume.id,
+                'taglia': 'M',
+                'data_inizio': '2026-12-20',
+                'data_fine': '2026-12-22',
+            },
+            format='json',
+        )
+        self.assertEqual(prenota.status_code, 403)
+
+    def test_limited_can_manage_own_liste(self):
+        self._auth(self.limited)
+        created = self.client.post(
+            reverse('wardrobe:liste-list-create'),
+            data={'nome': 'Mia lista limitata'},
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        lista_id = created.json()['id']
+        self.assertTrue(created.json()['can_edit'])
+
+        patched = self.client.patch(
+            reverse('wardrobe:liste-detail', kwargs={'pk': lista_id}),
+            data={'note': 'ok'},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 200)
+
+    def test_gestore_can_create_costume_and_prenotare(self):
+        self._auth(self.gestore)
+        costume = self.client.post(
+            reverse('wardrobe:costumi-list-create'),
+            data={
+                'nome': 'Nuovo gestito',
+                'categoria': 'santi',
+                'taglie_stock': [{'taglia': 'L', 'quantita': 1}],
+            },
+            format='json',
+        )
+        self.assertEqual(costume.status_code, 201)
+
+        prenota = self.client.post(
+            reverse('wardrobe:prenotazioni-list-create'),
+            data={
+                'costume': self.costume.id,
+                'taglia': 'M',
+                'data_inizio': '2026-12-20',
+                'data_fine': '2026-12-22',
+            },
+            format='json',
+        )
+        self.assertEqual(prenota.status_code, 201)

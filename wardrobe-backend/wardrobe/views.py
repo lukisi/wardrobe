@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from django.contrib.auth import authenticate
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import BooleanField, Case, Count, Exists, OuterRef, Prefetch, Q, Sum, Value, When
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -14,9 +14,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .fotos import delete_foto, next_foto_ordine, set_foto_principale
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Categoria, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import Categoria, FotoCostume, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
 from .pagination import CostumePagination
+from .permissions import CanManageCostumi, IsAuthenticatedOrReadOnlyAuthenticated, user_can_manage_costumi
 from .prenotazioni import (
     assert_can_prenotare,
     disponibilita_costume,
@@ -28,6 +30,7 @@ from .serializers import (
     CategoriaWriteSerializer,
     CostumeSerializer,
     CostumeWriteSerializer,
+    FotoCostumeSerializer,
     ListaSerializer,
     ListaWriteSerializer,
     PrenotazioneCreateSerializer,
@@ -47,20 +50,22 @@ def generate_next_codice() -> str:
 
 
 def costumi_base_queryset():
-    """Lista/detail senza caricare il blob; annota immagine e stock totale."""
+    """Lista/detail senza caricare i blob; annota has_immagine e stock totale."""
     return (
-        Inventario.objects.defer('immagine')
+        Inventario.objects
         .prefetch_related(
             Prefetch(
                 'stock_taglie',
                 queryset=InventarioTaglia.objects.order_by('taglia'),
-            )
+            ),
+            Prefetch(
+                'foto',
+                queryset=FotoCostume.objects.defer('immagine').order_by('ordine', 'id'),
+            ),
         )
         .annotate(
-            _has_immagine=Case(
-                When(immagine__isnull=True, then=Value(False)),
-                default=Value(True),
-                output_field=BooleanField(),
+            _has_immagine=Exists(
+                FotoCostume.objects.filter(costume_id=OuterRef('pk')),
             ),
             _stock_totale=Coalesce(Sum('stock_taglie__quantita'), Value(0)),
         )
@@ -163,12 +168,30 @@ class LoginView(APIView):
         })
 
 
+class MeView(APIView):
+    """
+    GET /api/me/
+    Profilo corrente + flag can_manage_costumi per il frontend.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        return Response({
+            'id': user.id,
+            'username': user.username,
+            'is_staff': bool(user.is_staff),
+            'is_superuser': bool(user.is_superuser),
+            'can_manage_costumi': user_can_manage_costumi(user),
+        })
+
+
 class CostumiListCreateView(generics.ListCreateAPIView):
     """
     GET  /api/costumi/?q=&categoria=&taglia=&dal=&al=&page=&page_size=
     POST /api/costumi/
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
     pagination_class = CostumePagination
 
     def get_queryset(self):
@@ -199,7 +222,7 @@ class CostumiDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
     GET/PATCH/DELETE /api/costumi/<id>/
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
     http_method_names = ['get', 'patch', 'delete', 'head', 'options']
 
     def get_queryset(self):
@@ -261,42 +284,70 @@ class CostumiMetaView(APIView):
         })
 
 
+def _prepare_uploaded_image(request):
+    uploaded = request.FILES.get('file')
+    if uploaded is None:
+        return None, Response(
+            {'detail': 'Campo file obbligatorio (multipart)'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    content_type = (uploaded.content_type or '').lower()
+    try:
+        data, content_type = prepare_costume_image(uploaded.read(), content_type)
+    except ImagePrepareError as exc:
+        return None, Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return (data, content_type), None
+
+
 class CostumeImageView(APIView):
     """
     GET/PUT/DELETE /api/costumi/<id>/immagine/
+    Compatibilità thumbnail: serve/aggiorna/elimina la foto principale (ordine=0).
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
 
     def get(self, request, pk):
-        item = get_object_or_404(
-            Inventario.objects.only('id', 'immagine', 'immagine_content_type'),
-            pk=pk,
+        get_object_or_404(Inventario, pk=pk)
+        foto = (
+            FotoCostume.objects.filter(costume_id=pk)
+            .order_by('ordine', 'id')
+            .only('immagine', 'immagine_content_type')
+            .first()
         )
-        if item.immagine is None:
+        if foto is None:
             return Response({'detail': 'Immagine non presente'}, status=status.HTTP_404_NOT_FOUND)
 
-        content_type = item.immagine_content_type or 'application/octet-stream'
-        return HttpResponse(bytes(item.immagine), content_type=content_type)
+        content_type = foto.immagine_content_type or 'application/octet-stream'
+        return HttpResponse(bytes(foto.immagine), content_type=content_type)
 
     def put(self, request, pk):
         item = get_object_or_404(Inventario, pk=pk)
-        uploaded = request.FILES.get('file')
-        if uploaded is None:
-            return Response(
-                {'detail': 'Campo file obbligatorio (multipart)'},
-                status=status.HTTP_400_BAD_REQUEST,
+        prepared, error = _prepare_uploaded_image(request)
+        if error is not None:
+            return error
+        data, content_type = prepared
+
+        with transaction.atomic():
+            principale = (
+                FotoCostume.objects.select_for_update()
+                .filter(costume=item)
+                .order_by('ordine', 'id')
+                .first()
             )
-
-        content_type = (uploaded.content_type or '').lower()
-        try:
-            data, content_type = prepare_costume_image(uploaded.read(), content_type)
-        except ImagePrepareError as exc:
-            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-
-        item.immagine = data
-        item.immagine_content_type = content_type
-        item.save(update_fields=['immagine', 'immagine_content_type'])
+            if principale is None:
+                FotoCostume.objects.create(
+                    costume=item,
+                    immagine=data,
+                    immagine_content_type=content_type,
+                    ordine=0,
+                )
+            else:
+                principale.immagine = data
+                principale.immagine_content_type = content_type
+                principale.save(update_fields=['immagine', 'immagine_content_type'])
+                if principale.ordine != 0:
+                    set_foto_principale(principale)
 
         return Response(
             CostumeSerializer(costumi_base_queryset().get(pk=item.pk)).data,
@@ -305,10 +356,76 @@ class CostumeImageView(APIView):
 
     def delete(self, request, pk):
         item = get_object_or_404(Inventario, pk=pk)
-        item.immagine = None
-        item.immagine_content_type = ''
-        item.save(update_fields=['immagine', 'immagine_content_type'])
+        principale = item.foto.order_by('ordine', 'id').first()
+        if principale is not None:
+            delete_foto(principale)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CostumeFotoListCreateView(APIView):
+    """
+    GET  /api/costumi/<id>/foto/  — metadata foto (senza blob)
+    POST /api/costumi/<id>/foto/  — aggiunge una foto (multipart file)
+    """
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get(self, request, pk):
+        costume = get_object_or_404(Inventario, pk=pk)
+        qs = costume.foto.defer('immagine').order_by('ordine', 'id')
+        return Response(FotoCostumeSerializer(qs, many=True).data)
+
+    def post(self, request, pk):
+        costume = get_object_or_404(Inventario, pk=pk)
+        prepared, error = _prepare_uploaded_image(request)
+        if error is not None:
+            return error
+        data, content_type = prepared
+
+        with transaction.atomic():
+            foto = FotoCostume.objects.create(
+                costume=costume,
+                immagine=data,
+                immagine_content_type=content_type,
+                ordine=next_foto_ordine(costume),
+            )
+
+        return Response(
+            FotoCostumeSerializer(foto).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class CostumeFotoDetailView(APIView):
+    """
+    GET/DELETE /api/costumi/<costume_id>/foto/<foto_id>/
+    """
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
+
+    def get_foto(self, costume_id, foto_id) -> FotoCostume:
+        return get_object_or_404(FotoCostume, pk=foto_id, costume_id=costume_id)
+
+    def get(self, request, pk, foto_id):
+        foto = self.get_foto(pk, foto_id)
+        content_type = foto.immagine_content_type or 'application/octet-stream'
+        return HttpResponse(bytes(foto.immagine), content_type=content_type)
+
+    def delete(self, request, pk, foto_id):
+        foto = self.get_foto(pk, foto_id)
+        delete_foto(foto)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CostumeFotoPrincipaleView(APIView):
+    """POST /api/costumi/<id>/foto/<foto_id>/principale/ — imposta foto principale."""
+    permission_classes = [CanManageCostumi]
+
+    def post(self, request, pk, foto_id):
+        foto = get_object_or_404(FotoCostume, pk=foto_id, costume_id=pk)
+        set_foto_principale(foto)
+        costume = costumi_base_queryset().get(pk=pk)
+        return Response(CostumeSerializer(costume).data)
+
 
 
 # Alias Fase 1 (deprecati)
@@ -325,7 +442,7 @@ class InventarioCreateView(generics.CreateAPIView):
     """POST /api/inventario/create/ → alias legacy di POST /api/costumi/."""
     queryset = Inventario.objects.all()
     serializer_class = CostumeWriteSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [CanManageCostumi]
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -382,7 +499,7 @@ class PrenotazioniListCreateView(APIView):
     GET  /api/prenotazioni/?dal=&al=&costume=&stato=&taglia=
     POST /api/prenotazioni/
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
 
     def get(self, request):
         qs = Prenotazione.objects.select_related('costume', 'creata_da').all()
@@ -470,7 +587,7 @@ class PrenotazioneDetailView(APIView):
 
 class PrenotazioneAnnullaView(APIView):
     """POST /api/prenotazioni/<id>/annulla/"""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [CanManageCostumi]
 
     def post(self, request, pk):
         prenotazione = get_object_or_404(Prenotazione, pk=pk)
@@ -482,11 +599,9 @@ class PrenotazioneAnnullaView(APIView):
 
 
 def liste_base_queryset():
-    costume_qs = Inventario.objects.defer('immagine').annotate(
-        _has_immagine=Case(
-            When(immagine__isnull=True, then=Value(False)),
-            default=Value(True),
-            output_field=BooleanField(),
+    costume_qs = Inventario.objects.annotate(
+        _has_immagine=Exists(
+            FotoCostume.objects.filter(costume_id=OuterRef('pk')),
         ),
     )
     voci_qs = VoceLista.objects.order_by('ordine', 'id').prefetch_related(
@@ -608,9 +723,9 @@ def categorie_with_counts():
 class CategorieListCreateView(APIView):
     """
     GET  /api/categorie/
-    POST /api/categorie/  (authenticated)
+    POST /api/categorie/  (gestori costumi)
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
 
     def get(self, request):
         rows = categorie_with_counts()
@@ -632,9 +747,9 @@ class CategorieListCreateView(APIView):
 class CategoriaDetailView(APIView):
     """
     GET/PATCH/DELETE /api/categorie/<slug>/
-    PATCH: rinomina (solo nome). DELETE: staff oppure categoria inutilizzata.
+    PATCH/DELETE: solo gestori. DELETE bloccata se ancora in uso.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
 
     def get_object(self, slug: str) -> Categoria:
         return get_object_or_404(Categoria, slug=slug)
@@ -660,16 +775,6 @@ class CategoriaDetailView(APIView):
     def delete(self, request, slug):
         categoria = self.get_object(slug)
         count = Inventario.objects.filter(categoria=categoria.slug).count()
-        if count > 0 and not request.user.is_staff:
-            return Response(
-                {
-                    'detail': (
-                        'Solo lo staff può eliminare una categoria in uso '
-                        f'({count} costumi).'
-                    ),
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
         if count > 0:
             return Response(
                 {

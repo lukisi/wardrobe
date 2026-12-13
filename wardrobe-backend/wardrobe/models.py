@@ -73,18 +73,6 @@ class Inventario(models.Model):
         db_index=True,
         help_text='Slug della categoria (tabella Categoria)',
     )
-    immagine = models.BinaryField(
-        null=True,
-        blank=True,
-        editable=False,
-        help_text='Blob binario dell’immagine del costume',
-    )
-    immagine_content_type = models.CharField(
-        max_length=64,
-        blank=True,
-        default='',
-        help_text='MIME type dell’immagine (es. image/jpeg)',
-    )
 
     class Meta:
         verbose_name = 'Costume'
@@ -92,6 +80,12 @@ class Inventario(models.Model):
         ordering = ['codice']
         indexes = [
             models.Index(fields=['nome']),
+        ]
+        permissions = [
+            (
+                'gestisce_costumi',
+                'Può gestire costumi, foto, stock, categorie e prenotazioni',
+            ),
         ]
 
     def __str__(self):
@@ -105,9 +99,65 @@ class Inventario(models.Model):
         total = self.stock_taglie.aggregate(s=Sum('quantita'))['s']
         return bool(total and total > 0)
 
+    @property
+    def has_immagine(self) -> bool:
+        annotated = getattr(self, '_has_immagine', None)
+        if annotated is not None:
+            return bool(annotated)
+        return self.foto.exists()
+
+    def foto_principale(self):
+        """Prima foto (ordine minimo), o None."""
+        prefetched = getattr(self, '_prefetched_objects_cache', None)
+        if prefetched is not None and 'foto' in prefetched:
+            fotos = list(self.foto.all())
+            return fotos[0] if fotos else None
+        return self.foto.order_by('ordine', 'id').first()
+
     def clean(self):
         if len(self.codice) != 5:
             raise ValidationError({'codice': 'Il codice deve essere esattamente di 5 caratteri'})
+
+
+class FotoCostume(models.Model):
+    """Foto associate a un costume (blob in DB). ordine=0 è la principale."""
+
+    costume = models.ForeignKey(
+        Inventario,
+        on_delete=models.CASCADE,
+        related_name='foto',
+    )
+    immagine = models.BinaryField(
+        editable=False,
+        help_text='Blob binario dell’immagine',
+    )
+    immagine_content_type = models.CharField(
+        max_length=64,
+        blank=True,
+        default='image/jpeg',
+        help_text='MIME type dell’immagine (es. image/jpeg)',
+    )
+    ordine = models.PositiveIntegerField(
+        default=0,
+        help_text='0 = foto principale (usata in lista/thumbnail)',
+    )
+    caricata_il = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Foto costume'
+        verbose_name_plural = 'Foto costumi'
+        ordering = ['ordine', 'id']
+        indexes = [
+            models.Index(fields=['costume', 'ordine']),
+        ]
+
+    def __str__(self):
+        return f'{self.costume.codice} foto#{self.ordine} ({self.pk})'
+
+    @property
+    def is_principale(self) -> bool:
+        return self.ordine == 0
+
 
 
 class InventarioTaglia(models.Model):

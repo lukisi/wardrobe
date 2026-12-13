@@ -33,14 +33,15 @@ import CostumeFormDialog, {
 import AggiungiAListaDialog from '../components/liste/AggiungiAListaDialog';
 import { PAGE_SIZE } from '../constants/costumi';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useAuth } from '../hooks/UseAuth';
 import {
   createCostume,
   deleteCostume,
-  deleteCostumeImage,
+  fetchCostume,
   fetchCostumi,
   fetchCostumiMeta,
   updateCostume,
-  uploadCostumeImage,
+  uploadCostumeFoto,
 } from '../services/costumi';
 import type { Costume, CostumiMeta } from '../types';
 import {
@@ -61,6 +62,7 @@ export default function Costumi() {
   const isMdUp = useMediaQuery(theme.breakpoints.up('md'));
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { canManageCostumi } = useAuth();
 
   const { filters, page } = useMemo(
     () => parseCostumeFiltersFromSearch(searchParams),
@@ -193,24 +195,24 @@ export default function Costumi() {
     setFormOpen(true);
   };
 
-  const handleFormSubmit = async ({ payload, imageFile, removeImage }: CostumeFormSubmit) => {
+  const handleFormSubmit = async ({ payload, imageFiles }: CostumeFormSubmit) => {
     let saved: Costume;
     if (editing) {
       saved = await updateCostume(editing.id, payload);
-      if (removeImage) {
-        await deleteCostumeImage(saved.id);
-        saved = { ...saved, has_immagine: false };
-      }
     } else {
       saved = await createCostume(payload);
-    }
-
-    if (imageFile) {
-      saved = await uploadCostumeImage(saved.id, imageFile);
+      for (const file of imageFiles ?? []) {
+        await uploadCostumeFoto(saved.id, file);
+      }
+      if ((imageFiles?.length ?? 0) > 0) {
+        saved = await fetchCostume(saved.id);
+      }
     }
 
     setSelected(saved);
+    setEditing((prev) => (prev && prev.id === saved.id ? saved : prev));
     await Promise.all([loadList(), loadMeta()]);
+    return saved;
   };
 
   const handleDelete = async (costume: Costume) => {
@@ -233,6 +235,7 @@ export default function Costumi() {
     <CostumeFilters
       value={filters}
       meta={meta}
+      canManage={canManageCostumi}
       onChange={(next) => {
         replaceSearch(next, 1);
       }}
@@ -365,27 +368,34 @@ export default function Costumi() {
         {filtersPanel}
       </Drawer>
 
-      <Box sx={{ position: 'fixed', bottom: 32, right: 32, zIndex: 1000 }}>
-        <Fab color="primary" aria-label="nuovo costume" onClick={handleOpenCreate}>
-          <AddIcon />
-        </Fab>
-      </Box>
+      {canManageCostumi && (
+        <Box sx={{ position: 'fixed', bottom: 32, right: 32, zIndex: 1000 }}>
+          <Fab color="primary" aria-label="nuovo costume" onClick={handleOpenCreate}>
+            <AddIcon />
+          </Fab>
+        </Box>
+      )}
 
       <CostumeDetailDialog
         costume={selected}
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
-        onEdit={handleOpenEdit}
-        onDelete={(c) => void handleDelete(c)}
-        onPrenota={(c) => {
-          setDetailOpen(false);
-          const params = new URLSearchParams({ costume: String(c.id) });
-          if (periodFilterReady(filters)) {
-            params.set('dal', filters.dal);
-            params.set('al', filters.al);
-          }
-          navigate(`/prenotazioni?${params.toString()}`);
-        }}
+        canManage={canManageCostumi}
+        onEdit={canManageCostumi ? handleOpenEdit : undefined}
+        onDelete={canManageCostumi ? (c) => void handleDelete(c) : undefined}
+        onPrenota={
+          canManageCostumi
+            ? (c) => {
+                setDetailOpen(false);
+                const params = new URLSearchParams({ costume: String(c.id) });
+                if (periodFilterReady(filters)) {
+                  params.set('dal', filters.dal);
+                  params.set('al', filters.al);
+                }
+                navigate(`/prenotazioni?${params.toString()}`);
+              }
+            : undefined
+        }
         deleting={deleting}
         categoriaLabels={categoriaLabels}
       />
@@ -399,6 +409,11 @@ export default function Costumi() {
           setEditing(null);
         }}
         onSubmit={handleFormSubmit}
+        onCostumeUpdated={(c) => {
+          setEditing(c);
+          setSelected((prev) => (prev && prev.id === c.id ? c : prev));
+          void loadList();
+        }}
       />
 
       <AggiungiAListaDialog
