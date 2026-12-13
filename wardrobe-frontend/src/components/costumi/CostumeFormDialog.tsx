@@ -2,12 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   Box,
   Button,
-  Checkbox,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControlLabel,
   FormHelperText,
   IconButton,
   Stack,
@@ -17,6 +16,9 @@ import {
   MenuItem,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import StarIcon from '@mui/icons-material/Star';
+import StarBorderIcon from '@mui/icons-material/StarBorder';
 import { isAxiosError } from 'axios';
 import type {
   Costume,
@@ -24,24 +26,32 @@ import type {
   CostumeTaglia,
   CostumeWritePayload,
   CostumiMetaCategoria,
+  FotoCostume,
   TagliaStock,
 } from '../../types';
 import { CATEGORIA_LABELS, CATEGORIA_OPTIONS, TAGLIE_OPTIONS } from '../../constants/costumi';
 import { IMMAGINE_ACCEPT } from '../../constants/immagine';
-import { useCostumeImageUrl } from '../../hooks/useCostumeImageUrl';
+import { useCostumeFotoUrl } from '../../hooks/useCostumeFotoUrl';
 import { CostumeImageError, prepareCostumeImage } from '../../utils/prepareCostumeImage';
+import {
+  deleteCostumeFoto,
+  fetchCostume,
+  setCostumeFotoPrincipale,
+  uploadCostumeFoto,
+} from '../../services/costumi';
 
 export interface CostumeFormSubmit {
   payload: CostumeWritePayload;
-  imageFile?: File | null;
-  removeImage?: boolean;
+  /** File da caricare dopo create (o in coda su edit se non gestiti live). */
+  imageFiles?: File[];
 }
 
 interface CostumeFormDialogProps {
   open: boolean;
   costume?: Costume | null;
   onClose: () => void;
-  onSubmit: (data: CostumeFormSubmit) => Promise<void>;
+  onSubmit: (data: CostumeFormSubmit) => Promise<Costume | void>;
+  onCostumeUpdated?: (costume: Costume) => void;
   /** Categorie dinamiche da meta/API; se assenti usa il fallback storico. */
   categorie?: CostumiMetaCategoria[] | null;
 }
@@ -105,11 +115,68 @@ function extractError(err: unknown): string {
   return 'Errore durante il salvataggio';
 }
 
+function FotoThumb({
+  costumeId,
+  foto,
+  onDelete,
+  onSetPrincipale,
+  busy,
+}: {
+  costumeId: number;
+  foto: FotoCostume;
+  onDelete: () => void;
+  onSetPrincipale: () => void;
+  busy: boolean;
+}) {
+  const { url, loading } = useCostumeFotoUrl(costumeId, foto.id);
+  return (
+    <Box
+      sx={{
+        width: 96,
+        border: 1,
+        borderColor: foto.is_principale ? 'primary.main' : 'divider',
+        borderRadius: 1,
+        overflow: 'hidden',
+        bgcolor: 'grey.100',
+      }}
+    >
+      <Box sx={{ height: 72, display: 'grid', placeItems: 'center' }}>
+        {loading || !url ? (
+          <CircularProgress size={18} />
+        ) : (
+          <Box component="img" src={url} alt="" sx={{ width: '100%', height: 72, objectFit: 'cover' }} />
+        )}
+      </Box>
+      <Stack direction="row" justifyContent="space-between" sx={{ px: 0.25 }}>
+        <IconButton
+          size="small"
+          aria-label={foto.is_principale ? 'foto principale' : 'imposta come principale'}
+          onClick={onSetPrincipale}
+          disabled={busy || foto.is_principale}
+          color={foto.is_principale ? 'primary' : 'default'}
+        >
+          {foto.is_principale ? <StarIcon fontSize="small" /> : <StarBorderIcon fontSize="small" />}
+        </IconButton>
+        <IconButton
+          size="small"
+          aria-label="elimina foto"
+          color="error"
+          onClick={onDelete}
+          disabled={busy}
+        >
+          <DeleteOutlineIcon fontSize="small" />
+        </IconButton>
+      </Stack>
+    </Box>
+  );
+}
+
 export default function CostumeFormDialog({
   open,
   costume = null,
   onClose,
   onSubmit,
+  onCostumeUpdated,
   categorie = null,
 }: CostumeFormDialogProps) {
   const isEdit = Boolean(costume);
@@ -123,62 +190,102 @@ export default function CostumeFormDialog({
   const defaultCategoria = categoriaOptions[0]?.value ?? 'presepe_vivente';
 
   const [form, setForm] = useState<FormState>(() => emptyForm(defaultCategoria));
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [removeImage, setRemoveImage] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [pendingPreviews, setPendingPreviews] = useState<string[]>([]);
+  const [foto, setFoto] = useState<FotoCostume[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [processingImage, setProcessingImage] = useState(false);
-
-  const { url: existingUrl } = useCostumeImageUrl(
-    open && isEdit && !removeImage && !imageFile ? costume?.id : null,
-    Boolean(open && isEdit && costume?.has_immagine && !removeImage && !imageFile),
-  );
+  const [fotoBusy, setFotoBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setForm(costume ? costumeToForm(costume) : emptyForm(defaultCategoria));
-    setImageFile(null);
-    setPreviewUrl(null);
-    setRemoveImage(false);
+    setPendingFiles([]);
     setError(null);
     setLoading(false);
     setProcessingImage(false);
+    setFotoBusy(false);
+    setFoto(costume?.foto ? [...costume.foto] : []);
   }, [open, costume, defaultCategoria]);
 
   useEffect(() => {
-    if (!imageFile) {
-      setPreviewUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(imageFile);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [imageFile]);
+    const urls = pendingFiles.map((f) => URL.createObjectURL(f));
+    setPendingPreviews(urls);
+    return () => {
+      for (const u of urls) URL.revokeObjectURL(u);
+    };
+  }, [pendingFiles]);
 
-  const handleFileChange = (fileList: FileList | null) => {
-    const file = fileList?.[0] ?? null;
-    if (!file) {
-      setImageFile(null);
-      return;
-    }
+  const handleFilesChange = (fileList: FileList | null) => {
+    const files = fileList ? Array.from(fileList) : [];
+    if (files.length === 0) return;
 
     setError(null);
     setProcessingImage(true);
     void (async () => {
       try {
-        const prepared = await prepareCostumeImage(file);
-        setRemoveImage(false);
-        setImageFile(prepared);
+        const prepared: File[] = [];
+        for (const file of files) {
+          prepared.push(await prepareCostumeImage(file));
+        }
+
+        if (isEdit && costume) {
+          setFotoBusy(true);
+          for (const file of prepared) {
+            await uploadCostumeFoto(costume.id, file);
+          }
+          const latest = await fetchCostume(costume.id);
+          setFoto(latest.foto ?? []);
+          onCostumeUpdated?.(latest);
+        } else {
+          setPendingFiles((prev) => [...prev, ...prepared]);
+        }
       } catch (err: unknown) {
-        setImageFile(null);
         if (err instanceof CostumeImageError) {
           setError(err.message);
         } else {
-          setError('Impossibile elaborare l’immagine.');
+          setError('Impossibile elaborare o caricare le immagini.');
         }
       } finally {
         setProcessingImage(false);
+        setFotoBusy(false);
+      }
+    })();
+  };
+
+  const handleDeleteFoto = (fotoId: number) => {
+    if (!costume) return;
+    if (!window.confirm('Eliminare questa foto?')) return;
+    setFotoBusy(true);
+    setError(null);
+    void (async () => {
+      try {
+        await deleteCostumeFoto(costume.id, fotoId);
+        const latest = await fetchCostume(costume.id);
+        setFoto(latest.foto ?? []);
+        onCostumeUpdated?.(latest);
+      } catch (err: unknown) {
+        setError(extractError(err));
+      } finally {
+        setFotoBusy(false);
+      }
+    })();
+  };
+
+  const handleSetPrincipale = (fotoId: number) => {
+    if (!costume) return;
+    setFotoBusy(true);
+    setError(null);
+    void (async () => {
+      try {
+        const latest = await setCostumeFotoPrincipale(costume.id, fotoId);
+        setFoto(latest.foto ?? []);
+        onCostumeUpdated?.(latest);
+      } catch (err: unknown) {
+        setError(extractError(err));
+      } finally {
+        setFotoBusy(false);
       }
     })();
   };
@@ -209,8 +316,7 @@ export default function CostumeFormDialog({
     try {
       await onSubmit({
         payload,
-        imageFile,
-        removeImage: isEdit && removeImage && !imageFile,
+        imageFiles: isEdit ? [] : pendingFiles,
       });
       onClose();
     } catch (err: unknown) {
@@ -219,8 +325,6 @@ export default function CostumeFormDialog({
       setLoading(false);
     }
   };
-
-  const shownPreview = previewUrl || existingUrl;
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
@@ -270,33 +374,82 @@ export default function CostumeFormDialog({
 
           <Box>
             <Typography variant="subtitle2" sx={{ mb: 1 }}>
-              Immagine
+              Foto
             </Typography>
-            {shownPreview && (
-              <Box
-                component="img"
-                src={shownPreview}
-                alt="Anteprima"
-                sx={{
-                  display: 'block',
-                  maxHeight: 160,
-                  maxWidth: '100%',
-                  objectFit: 'cover',
-                  borderRadius: 1,
-                  mb: 1.5,
-                  bgcolor: 'grey.200',
-                }}
-              />
+
+            {isEdit && costume && foto.length > 0 && (
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 1.5 }}>
+                {foto
+                  .slice()
+                  .sort((a, b) => a.ordine - b.ordine || a.id - b.id)
+                  .map((f) => (
+                    <FotoThumb
+                      key={f.id}
+                      costumeId={costume.id}
+                      foto={f}
+                      busy={fotoBusy || processingImage || loading}
+                      onDelete={() => handleDeleteFoto(f.id)}
+                      onSetPrincipale={() => handleSetPrincipale(f.id)}
+                    />
+                  ))}
+              </Stack>
             )}
+
+            {!isEdit && pendingPreviews.length > 0 && (
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 1.5 }}>
+                {pendingPreviews.map((src, i) => (
+                  <Box key={`${src}-${i}`} sx={{ position: 'relative' }}>
+                    <Box
+                      component="img"
+                      src={src}
+                      alt={`Anteprima ${i + 1}`}
+                      sx={{
+                        width: 96,
+                        height: 72,
+                        objectFit: 'cover',
+                        borderRadius: 1,
+                        bgcolor: 'grey.200',
+                      }}
+                    />
+                    {i === 0 && (
+                      <Chip
+                        size="small"
+                        label="Principale"
+                        color="primary"
+                        sx={{ position: 'absolute', left: 4, bottom: 4 }}
+                      />
+                    )}
+                    <IconButton
+                      size="small"
+                      aria-label="rimuovi dalla coda"
+                      onClick={() =>
+                        setPendingFiles((prev) => prev.filter((_, idx) => idx !== i))
+                      }
+                      sx={{
+                        position: 'absolute',
+                        top: -8,
+                        right: -8,
+                        bgcolor: 'background.paper',
+                        boxShadow: 1,
+                      }}
+                    >
+                      <CloseIcon fontSize="small" />
+                    </IconButton>
+                  </Box>
+                ))}
+              </Stack>
+            )}
+
             <Stack direction="row" spacing={1.5} alignItems="center" useFlexGap sx={{ flexWrap: 'wrap' }}>
-              <Button variant="outlined" component="label" disabled={processingImage || loading}>
-                {imageFile ? 'Cambia file' : 'Carica file'}
+              <Button variant="outlined" component="label" disabled={processingImage || loading || fotoBusy}>
+                Aggiungi foto
                 <input
                   hidden
                   type="file"
                   accept={IMMAGINE_ACCEPT}
+                  multiple
                   onChange={(e) => {
-                    handleFileChange(e.target.files);
+                    handleFilesChange(e.target.files);
                     e.target.value = '';
                   }}
                 />
@@ -310,26 +463,9 @@ export default function CostumeFormDialog({
                 </Stack>
               )}
             </Stack>
-            {imageFile && !processingImage && (
-              <Typography variant="caption" display="block" sx={{ mt: 0.75 }} color="text.secondary">
-                {imageFile.name} ({Math.round(imageFile.size / 1024)} KB)
-              </Typography>
-            )}
-            {isEdit && costume?.has_immagine && !imageFile && (
-              <FormControlLabel
-                sx={{ mt: 1, display: 'flex' }}
-                control={
-                  <Checkbox
-                    checked={removeImage}
-                    onChange={(e) => setRemoveImage(e.target.checked)}
-                    disabled={processingImage || loading}
-                  />
-                }
-                label="Rimuovi immagine attuale"
-              />
-            )}
             <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
-              JPEG, PNG o WebP — le foto grandi vengono ridimensionate automaticamente
+              JPEG, PNG o WebP — puoi selezionare più file; le foto grandi vengono ridimensionate
+              automaticamente. La prima è la principale in elenco.
             </Typography>
           </Box>
 
@@ -375,13 +511,13 @@ export default function CostumeFormDialog({
           '& > :not(style)': { m: '0 !important', width: { xs: '100%', sm: 'auto' } },
         }}
       >
-        <Button onClick={onClose} disabled={loading || processingImage}>
+        <Button onClick={onClose} disabled={loading || processingImage || fotoBusy}>
           Annulla
         </Button>
         <Button
           variant="contained"
           onClick={() => void handleSubmit()}
-          disabled={loading || processingImage}
+          disabled={loading || processingImage || fotoBusy}
         >
           {loading ? <CircularProgress size={22} color="inherit" /> : 'Salva'}
         </Button>

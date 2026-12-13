@@ -1,9 +1,54 @@
 from django import forms
 from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
+from django.contrib.auth.models import User
 from django.utils.html import format_html
 
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Categoria, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import Categoria, FotoCostume, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .permissions import GESTORI_COSTUMI_GROUP
+
+
+# ---------------------------------------------------------------------------
+# Users: create limited viewers (no Gestori group) or promote via Groups
+# ---------------------------------------------------------------------------
+
+admin.site.unregister(User)
+
+
+@admin.register(User)
+class UserAdmin(DjangoUserAdmin):
+    list_display = (
+        'username',
+        'email',
+        'is_staff',
+        'is_superuser',
+        'is_gestore_costumi',
+        'is_active',
+    )
+    list_filter = ('is_staff', 'is_superuser', 'is_active', 'groups')
+    filter_horizontal = ('groups', 'user_permissions')
+
+    # Enrich the built-in Permissions fieldset description for wardrobe roles.
+    fieldsets = []
+    for name, opts in DjangoUserAdmin.fieldsets:
+        opts = dict(opts)
+        if name == 'Permissions':
+            opts['description'] = (
+                f'<strong>Utente limitato</strong> (vede costumi/categorie/prenotazioni; '
+                f'gestisce solo le proprie liste): crea senza Staff e senza il gruppo '
+                f'«{GESTORI_COSTUMI_GROUP}».<br>'
+                f'<strong>Promuovi a gestore:</strong> aggiungi «{GESTORI_COSTUMI_GROUP}» '
+                f'oppure spunta Staff/Superuser.'
+            )
+        fieldsets.append((name, opts))
+    fieldsets = tuple(fieldsets)
+
+    @admin.display(boolean=True, description='Gestore costumi')
+    def is_gestore_costumi(self, obj: User) -> bool:
+        if obj.is_superuser or obj.is_staff:
+            return True
+        return obj.groups.filter(name=GESTORI_COSTUMI_GROUP).exists()
 
 
 @admin.register(Categoria)
@@ -20,24 +65,16 @@ class InventarioTagliaInline(admin.TabularInline):
     min_num = 0
 
 
-class InventarioAdminForm(forms.ModelForm):
+class FotoCostumeInlineForm(forms.ModelForm):
     immagine_upload = forms.FileField(
         required=False,
-        label='Carica immagine',
-        help_text=(
-            'JPEG, PNG o WebP. Foto grandi vengono ridimensionate '
-            'automaticamente. Lascia vuoto per non modificare.'
-        ),
+        label='Carica / sostituisci',
+        help_text='JPEG, PNG o WebP. Foto grandi vengono ridimensionate automaticamente.',
     )
 
     class Meta:
-        model = Inventario
-        fields = (
-            'codice',
-            'nome',
-            'descrizione',
-            'categoria',
-        )
+        model = FotoCostume
+        fields = ('ordine',)
 
     def save(self, commit=True):
         instance = super().save(commit=False)
@@ -50,36 +87,55 @@ class InventarioAdminForm(forms.ModelForm):
                 raise forms.ValidationError(str(exc)) from exc
             instance.immagine = data
             instance.immagine_content_type = content_type
+        elif not instance.pk:
+            raise forms.ValidationError('Carica un’immagine per la nuova foto.')
         if commit:
             instance.save()
         return instance
 
 
+class FotoCostumeInline(admin.TabularInline):
+    model = FotoCostume
+    form = FotoCostumeInlineForm
+    extra = 0
+    fields = ('anteprima', 'ordine', 'immagine_upload', 'caricata_il')
+    readonly_fields = ('anteprima', 'caricata_il')
+    ordering = ('ordine', 'id')
+
+    @admin.display(description='Anteprima')
+    def anteprima(self, obj: FotoCostume):
+        if not obj.pk or obj.immagine is None:
+            return '—'
+        import base64
+        b64 = base64.b64encode(bytes(obj.immagine)).decode('ascii')
+        mime = obj.immagine_content_type or 'image/jpeg'
+        return format_html(
+            '<img src="data:{};base64,{}" style="max-height:80px;max-width:120px;" />',
+            mime,
+            b64,
+        )
+
+
 @admin.register(Inventario)
 class InventarioAdmin(admin.ModelAdmin):
-    form = InventarioAdminForm
-    inlines = [InventarioTagliaInline]
+    inlines = [InventarioTagliaInline, FotoCostumeInline]
     list_display = (
         'codice',
         'nome',
         'categoria',
         'stock_display',
         'disponibile_display',
-        'has_immagine_display',
+        'foto_count_display',
     )
     list_filter = ('categoria',)
     search_fields = ('codice', 'nome', 'descrizione')
     ordering = ('codice',)
-    readonly_fields = ('anteprima_immagine',)
     fieldsets = (
         ('Identità', {
             'fields': ('codice', 'nome', 'descrizione'),
         }),
         ('Classificazione', {
             'fields': ('categoria',),
-        }),
-        ('Media', {
-            'fields': ('anteprima_immagine', 'immagine_upload'),
         }),
     )
 
@@ -94,12 +150,26 @@ class InventarioAdmin(admin.ModelAdmin):
     def disponibile_display(self, obj: Inventario) -> bool:
         return obj.disponibile
 
-    @admin.display(boolean=True, description='Immagine')
-    def has_immagine_display(self, obj: Inventario) -> bool:
-        return obj.immagine is not None
+    @admin.display(description='Foto')
+    def foto_count_display(self, obj: Inventario) -> int:
+        return obj.foto.count()
+
+
+@admin.register(FotoCostume)
+class FotoCostumeAdmin(admin.ModelAdmin):
+    list_display = ('id', 'costume', 'ordine', 'is_principale_display', 'caricata_il')
+    list_filter = ('ordine',)
+    search_fields = ('costume__codice', 'costume__nome')
+    ordering = ('costume_id', 'ordine', 'id')
+    autocomplete_fields = ('costume',)
+    readonly_fields = ('caricata_il', 'anteprima')
+
+    @admin.display(boolean=True, description='Principale')
+    def is_principale_display(self, obj: FotoCostume) -> bool:
+        return obj.ordine == 0
 
     @admin.display(description='Anteprima')
-    def anteprima_immagine(self, obj: Inventario):
+    def anteprima(self, obj: FotoCostume):
         if not obj.pk or obj.immagine is None:
             return '—'
         import base64

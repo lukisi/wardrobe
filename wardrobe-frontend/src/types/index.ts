@@ -1,5 +1,24 @@
 export interface AuthUser {
   username: string;
+  can_manage_costumi?: boolean;
+  is_staff?: boolean;
+  is_superuser?: boolean;
+  id?: number;
+}
+
+export interface MeResponse {
+  id: number;
+  username: string;
+  is_staff: boolean;
+  is_superuser: boolean;
+  can_manage_costumi: boolean;
+}
+
+export interface FotoCostume {
+  id: number;
+  ordine: number;
+  is_principale: boolean;
+  caricata_il: string;
 }
 
 /** Slug categoria (dinamico via /api/categorie/). */
@@ -33,7 +52,9 @@ export interface InventarioItem {
   nome: string;
   descrizione: string;
   categoria: CostumeCategoria;
+  /** Compatibilità thumbnail: true se esiste almeno una foto (principale in lista). */
   has_immagine: boolean;
+  foto?: FotoCostume[];
   taglie_stock: TagliaStock[];
 }
 

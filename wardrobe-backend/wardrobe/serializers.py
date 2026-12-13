@@ -2,7 +2,8 @@ from django.db import transaction
 from django.db.models import Max
 from rest_framework import serializers
 
-from .models import Categoria, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import Categoria, FotoCostume, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .permissions import user_can_manage_costumi
 
 
 class TagliaStockSerializer(serializers.Serializer):
@@ -10,8 +11,26 @@ class TagliaStockSerializer(serializers.Serializer):
     quantita = serializers.IntegerField(min_value=1)
 
 
+class FotoCostumeSerializer(serializers.ModelSerializer):
+    is_principale = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FotoCostume
+        fields = [
+            'id',
+            'ordine',
+            'is_principale',
+            'caricata_il',
+        ]
+        read_only_fields = fields
+
+    def get_is_principale(self, obj) -> bool:
+        return obj.ordine == 0
+
+
 class CostumeSerializer(serializers.ModelSerializer):
     has_immagine = serializers.SerializerMethodField()
+    foto = FotoCostumeSerializer(many=True, read_only=True)
     taglie_stock = TagliaStockSerializer(source='stock_taglie', many=True, read_only=True)
 
     class Meta:
@@ -23,15 +42,16 @@ class CostumeSerializer(serializers.ModelSerializer):
             'descrizione',
             'categoria',
             'has_immagine',
+            'foto',
             'taglie_stock',
         ]
-        read_only_fields = ['id', 'codice', 'has_immagine', 'taglie_stock']
+        read_only_fields = ['id', 'codice', 'has_immagine', 'foto', 'taglie_stock']
 
     def get_has_immagine(self, obj) -> bool:
         annotated = getattr(obj, '_has_immagine', None)
         if annotated is not None:
             return bool(annotated)
-        return obj.immagine is not None
+        return obj.foto.exists()
 
 
 class CostumeWriteSerializer(serializers.ModelSerializer):
@@ -176,7 +196,7 @@ class VoceListaSerializer(serializers.ModelSerializer):
         annotated = getattr(obj.costume, '_has_immagine', None)
         if annotated is not None:
             return bool(annotated)
-        return obj.costume.immagine is not None
+        return obj.costume.foto.exists()
 
 
 class VoceListaWriteSerializer(serializers.Serializer):
@@ -376,13 +396,11 @@ class CategoriaSerializer(serializers.ModelSerializer):
         return Inventario.objects.filter(categoria=obj.slug).count()
 
     def get_can_delete(self, obj) -> bool:
-        # Eliminabile se inutilizzata; se in uso solo lo staff può tentare
-        # (l'API rifiuta comunque finché ci sono costumi collegati).
-        unused = self.get_count(obj) == 0
-        if unused:
-            return True
+        # Solo gestori; eliminabile se inutilizzata (API rifiuta se ancora in uso).
         request = self.context.get('request')
-        return bool(request and request.user.is_authenticated and request.user.is_staff)
+        if not request or not user_can_manage_costumi(request.user):
+            return False
+        return self.get_count(obj) == 0
 
 
 class CategoriaWriteSerializer(serializers.Serializer):

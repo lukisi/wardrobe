@@ -99,6 +99,8 @@ interface CostumeFiltersProps {
   meta: CostumiMeta | null;
   onChange: (next: CostumeFiltersState) => void;
   onCategorieChanged?: () => void | Promise<void>;
+  /** Mostra Nuova categoria / rinomina / elimina solo ai gestori. */
+  canManage?: boolean;
 }
 
 type CatDialogMode = 'create' | 'rename' | null;
@@ -108,6 +110,7 @@ export default function CostumeFilters({
   meta,
   onChange,
   onCategorieChanged,
+  canManage = false,
 }: CostumeFiltersProps) {
   const categorie = meta?.categorie ?? [];
   const labels = Object.fromEntries(categorie.map((c) => [c.categoria, c.label]));
@@ -220,9 +223,11 @@ export default function CostumeFilters({
           sx={{ mb: 1 }}
         >
           <Typography variant="subtitle2">Categorie</Typography>
-          <Button size="small" startIcon={<AddIcon />} onClick={openCreate}>
-            Nuova categoria
-          </Button>
+          {canManage && (
+            <Button size="small" startIcon={<AddIcon />} onClick={openCreate}>
+              Nuova categoria
+            </Button>
+          )}
         </Stack>
         <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Chip
@@ -240,9 +245,11 @@ export default function CostumeFilters({
                 color={selected ? 'primary' : 'default'}
                 variant={selected ? 'filled' : 'outlined'}
                 onClick={() => onChange({ ...value, categoria: cat.categoria })}
-                onDelete={selected ? () => openRename(cat.categoria) : undefined}
+                onDelete={
+                  canManage && selected ? () => openRename(cat.categoria) : undefined
+                }
                 deleteIcon={
-                  selected ? (
+                  canManage && selected ? (
                     <EditOutlinedIcon fontSize="small" aria-label="rinomina categoria" />
                   ) : undefined
                 }
@@ -250,7 +257,7 @@ export default function CostumeFilters({
             );
           })}
         </Stack>
-        {value.categoria && (
+        {canManage && value.categoria && (
           <Stack direction="row" spacing={0.5} sx={{ mt: 1 }} useFlexGap flexWrap="wrap">
             <IconButton
               size="small"

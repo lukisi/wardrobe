@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -25,6 +25,7 @@ import { isAxiosError } from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import PrenotazioneFormDialog from '../components/prenotazioni/PrenotazioneFormDialog';
 import { TAGLIE_OPTIONS } from '../constants/costumi';
+import { useAuth } from '../hooks/UseAuth';
 import { annullaPrenotazione, fetchPrenotazioni } from '../services/prenotazioni';
 import type { CostumeTaglia, Prenotazione, PrenotazioneStato } from '../types';
 
@@ -35,6 +36,7 @@ function formatDate(value: string): string {
 }
 
 export default function Prenotazioni() {
+  const { canManageCostumi } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialCostumeParam = searchParams.get('costume');
   const initialCostumeId = initialCostumeParam ? Number(initialCostumeParam) : null;
@@ -48,8 +50,22 @@ export default function Prenotazioni() {
   const [taglia, setTaglia] = useState<CostumeTaglia | ''>('');
   const [dal, setDal] = useState('');
   const [al, setAl] = useState('');
-  const [formOpen, setFormOpen] = useState(Boolean(initialCostumeId));
+  const [formOpen, setFormOpen] = useState(false);
   const [annullingId, setAnnullingId] = useState<number | null>(null);
+  const didAutoOpenForm = useRef(false);
+
+  useEffect(() => {
+    if (didAutoOpenForm.current) return;
+    if (
+      canManageCostumi &&
+      Number.isFinite(initialCostumeId) &&
+      initialCostumeId !== null &&
+      initialCostumeId > 0
+    ) {
+      didAutoOpenForm.current = true;
+      setFormOpen(true);
+    }
+  }, [canManageCostumi, initialCostumeId]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -122,16 +138,20 @@ export default function Prenotazioni() {
             Elenco prenotazioni
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Tutti gli utenti autenticati possono creare e annullare qualsiasi prenotazione.
+            {canManageCostumi
+              ? 'I gestori costumi possono creare e annullare le prenotazioni.'
+              : 'Puoi consultare le prenotazioni; solo i gestori costumi possono crearne o annullarne.'}
           </Typography>
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => setFormOpen(true)}
-        >
-          Nuova prenotazione
-        </Button>
+        {canManageCostumi && (
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => setFormOpen(true)}
+          >
+            Nuova prenotazione
+          </Button>
+        )}
       </Stack>
 
       <Stack
@@ -248,7 +268,7 @@ export default function Prenotazioni() {
                     </Typography>
                   </TableCell>
                   <TableCell align="right">
-                    {p.stato === 'attiva' && (
+                    {canManageCostumi && p.stato === 'attiva' && (
                       <Button
                         size="small"
                         color="error"
@@ -266,18 +286,20 @@ export default function Prenotazioni() {
         </TableContainer>
       )}
 
-      <PrenotazioneFormDialog
-        open={formOpen}
-        onClose={handleFormClose}
-        onCreated={() => void load()}
-        initialCostumeId={
-          Number.isFinite(initialCostumeId) && initialCostumeId! > 0
-            ? initialCostumeId
-            : null
-        }
-        initialDal={initialDal}
-        initialAl={initialAl}
-      />
+      {canManageCostumi && (
+        <PrenotazioneFormDialog
+          open={formOpen}
+          onClose={handleFormClose}
+          onCreated={() => void load()}
+          initialCostumeId={
+            Number.isFinite(initialCostumeId) && initialCostumeId! > 0
+              ? initialCostumeId
+              : null
+          }
+          initialDal={initialDal}
+          initialAl={initialAl}
+        />
+      )}
     </Container>
   );
 }
