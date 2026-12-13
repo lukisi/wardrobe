@@ -16,7 +16,17 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .fotos import delete_foto, next_foto_ordine, set_foto_principale
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Categoria, FotoCostume, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import (
+    Categoria,
+    FotoCostume,
+    Inventario,
+    InventarioTaglia,
+    Lista,
+    MovimentoPrestito,
+    Prenotazione,
+    Tag,
+    VoceLista,
+)
 from .pagination import CostumePagination
 from .permissions import CanManageCostumi, IsAuthenticatedOrReadOnlyAuthenticated, user_can_manage_costumi
 from .prenotazioni import (
@@ -35,6 +45,8 @@ from .serializers import (
     ListaWriteSerializer,
     PrenotazioneCreateSerializer,
     PrenotazioneSerializer,
+    TagSerializer,
+    TagWriteSerializer,
     VoceListaAppendSerializer,
 )
 
@@ -62,6 +74,16 @@ def costumi_base_queryset():
                 'foto',
                 queryset=FotoCostume.objects.defer('immagine').order_by('ordine', 'id'),
             ),
+            Prefetch(
+                'tags',
+                queryset=Tag.objects.order_by('nome'),
+            ),
+            Prefetch(
+                'movimenti_prestito',
+                queryset=MovimentoPrestito.objects.select_related('registrato_da').order_by(
+                    '-registrato_il', '-id',
+                ),
+            ),
         )
         .annotate(
             _has_immagine=Exists(
@@ -77,12 +99,27 @@ def filter_costumi_queryset(queryset, query_params):
     q = (query_params.get('q') or '').strip()
     if q:
         queryset = queryset.filter(
-            Q(nome__icontains=q) | Q(descrizione__icontains=q)
-        )
+            Q(nome__icontains=q)
+            | Q(descrizione__icontains=q)
+            | Q(tags__nome__icontains=q)
+        ).distinct()
 
     categoria = (query_params.get('categoria') or '').strip()
     if categoria:
         queryset = queryset.filter(categoria=categoria)
+
+    prestito = (query_params.get('prestito') or '').strip()
+    if prestito:
+        if prestito not in Inventario.StatoPrestito.values:
+            return queryset.none()
+        queryset = queryset.filter(stato_prestito=prestito)
+
+    tag_param = (query_params.get('tag') or '').strip()
+    if tag_param:
+        if tag_param.isdigit():
+            queryset = queryset.filter(tags__id=int(tag_param)).distinct()
+        else:
+            queryset = queryset.filter(tags__nome__iexact=tag_param).distinct()
 
     taglia = (query_params.get('taglia') or '').strip().upper()
     dal = (query_params.get('dal') or '').strip()
@@ -188,7 +225,7 @@ class MeView(APIView):
 
 class CostumiListCreateView(generics.ListCreateAPIView):
     """
-    GET  /api/costumi/?q=&categoria=&taglia=&dal=&al=&page=&page_size=
+    GET  /api/costumi/?q=&categoria=&taglia=&prestito=&tag=&dal=&al=&page=&page_size=
     POST /api/costumi/
     """
     permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
@@ -204,6 +241,11 @@ class CostumiListCreateView(generics.ListCreateAPIView):
         if self.request.method == 'POST':
             return CostumeWriteSerializer
         return CostumeSerializer
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx['request'] = self.request
+        return ctx
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -232,6 +274,11 @@ class CostumiDetailView(generics.RetrieveUpdateDestroyAPIView):
         if self.request.method == 'PATCH':
             return CostumeWriteSerializer
         return CostumeSerializer
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx['request'] = self.request
+        return ctx
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
@@ -278,9 +325,33 @@ class CostumiMetaView(APIView):
                     'count': count,
                 })
 
+        prestito_counts = {
+            row['stato_prestito']: row['count']
+            for row in qs.values('stato_prestito').annotate(count=Count('id'))
+        }
+        prestito = [
+            {
+                'stato': choice.value,
+                'label': choice.label,
+                'count': prestito_counts.get(choice.value, 0),
+            }
+            for choice in Inventario.StatoPrestito
+        ]
+
+        tags = [
+            {
+                'id': tag.id,
+                'nome': tag.nome,
+                'count': tag._costumi_count,
+            }
+            for tag in Tag.objects.annotate(_costumi_count=Count('costumi')).order_by('nome')
+        ]
+
         return Response({
             'totale': totale,
             'categorie': categorie,
+            'prestito': prestito,
+            'tags': tags,
         })
 
 
@@ -599,10 +670,15 @@ class PrenotazioneAnnullaView(APIView):
 
 
 def liste_base_queryset():
-    costume_qs = Inventario.objects.annotate(
-        _has_immagine=Exists(
-            FotoCostume.objects.filter(costume_id=OuterRef('pk')),
-        ),
+    costume_qs = (
+        Inventario.objects.annotate(
+            _has_immagine=Exists(
+                FotoCostume.objects.filter(costume_id=OuterRef('pk')),
+            ),
+        )
+        .prefetch_related(
+            Prefetch('tags', queryset=Tag.objects.order_by('nome')),
+        )
     )
     voci_qs = VoceLista.objects.order_by('ordine', 'id').prefetch_related(
         Prefetch('costume', queryset=costume_qs),
@@ -613,6 +689,71 @@ def liste_base_queryset():
         .annotate(_voci_count=Count('voci'))
         .order_by('-aggiornata_il', '-id')
     )
+
+
+def tags_with_counts():
+    return list(Tag.objects.annotate(_costumi_count=Count('costumi')).order_by('nome'))
+
+
+class TagListCreateView(APIView):
+    """
+    GET  /api/tags/?q=
+    POST /api/tags/  (gestori)
+    """
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
+
+    def get(self, request):
+        qs = tags_with_counts()
+        q = (request.query_params.get('q') or '').strip()
+        if q:
+            qs = [t for t in qs if q.casefold() in t.nome.casefold()]
+        return Response(
+            TagSerializer(qs, many=True, context={'request': request}).data
+        )
+
+    def post(self, request):
+        serializer = TagWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        tag = serializer.save()
+        tag._costumi_count = 0
+        return Response(
+            TagSerializer(tag, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class TagDetailView(APIView):
+    """
+    GET/PATCH/DELETE /api/tags/<id>/
+    PATCH/DELETE: solo gestori.
+    """
+    permission_classes = [IsAuthenticatedOrReadOnlyAuthenticated]
+
+    def get_object(self, pk: int) -> Tag:
+        return get_object_or_404(Tag, pk=pk)
+
+    def get(self, request, pk):
+        tag = self.get_object(pk)
+        tag._costumi_count = tag.costumi.count()
+        return Response(TagSerializer(tag, context={'request': request}).data)
+
+    def patch(self, request, pk):
+        tag = self.get_object(pk)
+        serializer = TagWriteSerializer(tag, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        if 'nome' not in serializer.validated_data:
+            return Response(
+                {'nome': 'Specifica il nuovo nome del tag.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        tag = serializer.save()
+        tag._costumi_count = tag.costumi.count()
+        return Response(TagSerializer(tag, context={'request': request}).data)
+
+    def delete(self, request, pk):
+        tag = self.get_object(pk)
+        tag.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 def user_can_edit_lista(user, lista: Lista) -> bool:

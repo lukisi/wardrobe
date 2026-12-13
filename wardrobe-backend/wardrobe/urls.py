@@ -22,6 +22,8 @@ from .views import (
     ListaVoceAppendView,
     CategorieListCreateView,
     CategoriaDetailView,
+    TagListCreateView,
+    TagDetailView,
 )
 
 app_name = 'wardrobe'
@@ -58,6 +60,9 @@ urlpatterns = [
 
     path('categorie/', CategorieListCreateView.as_view(), name='categorie-list-create'),
     path('categorie/<slug:slug>/', CategoriaDetailView.as_view(), name='categorie-detail'),
+
+    path('tags/', TagListCreateView.as_view(), name='tags-list-create'),
+    path('tags/<int:pk>/', TagDetailView.as_view(), name='tags-detail'),
 
     path('inventario/', InventarioListView.as_view(), name='inventario-list'),
     path('inventario/create/', InventarioCreateView.as_view(), name='inventario-create'),

@@ -16,7 +16,7 @@ from .immagine import (
     ImagePrepareError,
     prepare_costume_image,
 )
-from .models import Categoria, FotoCostume, Inventario, Lista, VoceLista
+from .models import Categoria, FotoCostume, Inventario, Lista, MovimentoPrestito, Tag, VoceLista
 from .permissions import GESTISCE_COSTUMI_CODENAME, GESTORI_COSTUMI_GROUP
 
 
@@ -543,3 +543,277 @@ class GestoriCostumiPermissionTests(TestCase):
             format='json',
         )
         self.assertEqual(prenota.status_code, 201)
+
+
+class PrestitoApiTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.gestore = grant_gestore(User.objects.create_user(username='prestito-g', password='pass'))
+        self.limited = User.objects.create_user(username='prestito-l', password='pass')
+        Categoria.objects.get_or_create(slug='apostoli', defaults={'nome': 'Apostoli', 'ordine': 3})
+        self.costume = Inventario.objects.create(
+            codice='00401',
+            nome='Tunica prestito',
+            categoria='apostoli',
+        )
+        self.client = APIClient()
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def test_existing_default_is_proprieta(self):
+        self._auth(self.limited)
+        detail = self.client.get(reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}))
+        self.assertEqual(detail.status_code, 200)
+        data = detail.json()
+        self.assertEqual(data['stato_prestito'], 'proprieta')
+        self.assertEqual(data['stato_prestito_label'], 'Di proprietà')
+        self.assertEqual(data['movimenti_prestito'], [])
+
+    def test_gestore_can_set_affidato_and_history(self):
+        self._auth(self.gestore)
+        patched = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={
+                'stato_prestito': 'affidato',
+                'prestito_ente': 'Parrocchia San Luca',
+                'prestito_data_inizio': '2026-01-10',
+                'prestito_indeterminato': True,
+                'prestito_note': 'Da restituire a richiesta',
+            },
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 200, patched.content)
+        data = patched.json()
+        self.assertEqual(data['stato_prestito'], 'affidato')
+        self.assertEqual(data['prestito_ente'], 'Parrocchia San Luca')
+        self.assertTrue(data['prestito_indeterminato'])
+        self.assertIsNone(data['prestito_data_fine'])
+        self.assertEqual(len(data['movimenti_prestito']), 1)
+        movimento = data['movimenti_prestito'][0]
+        self.assertEqual(movimento['stato'], 'affidato')
+        self.assertEqual(movimento['ente'], 'Parrocchia San Luca')
+        self.assertEqual(movimento['registrato_da_username'], 'prestito-g')
+        self.assertEqual(MovimentoPrestito.objects.filter(costume=self.costume).count(), 1)
+
+    def test_prestato_requires_ente(self):
+        self._auth(self.gestore)
+        bad = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'stato_prestito': 'prestato', 'prestito_ente': ''},
+            format='json',
+        )
+        self.assertEqual(bad.status_code, 400)
+
+    def test_filter_by_prestito_status(self):
+        self.costume.stato_prestito = Inventario.StatoPrestito.PRESTATO
+        self.costume.prestito_ente = 'Teatro X'
+        self.costume.save()
+        other = Inventario.objects.create(
+            codice='00402',
+            nome='Altro',
+            categoria='apostoli',
+            stato_prestito=Inventario.StatoPrestito.PROPRIETA,
+        )
+        self._auth(self.limited)
+        filtered = self.client.get(
+            reverse('wardrobe:costumi-list-create'),
+            {'prestito': 'prestato'},
+        )
+        self.assertEqual(filtered.status_code, 200)
+        ids = {row['id'] for row in filtered.json()['results']}
+        self.assertIn(self.costume.id, ids)
+        self.assertNotIn(other.id, ids)
+
+    def test_limited_can_view_but_not_edit_prestito(self):
+        self._auth(self.limited)
+        listing = self.client.get(reverse('wardrobe:costumi-list-create'))
+        self.assertEqual(listing.status_code, 200)
+        denied = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={
+                'stato_prestito': 'affidato',
+                'prestito_ente': 'Hack',
+            },
+            format='json',
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_meta_includes_prestito_facets(self):
+        self._auth(self.gestore)
+        meta = self.client.get(reverse('wardrobe:costumi-meta'))
+        self.assertEqual(meta.status_code, 200)
+        stati = {row['stato'] for row in meta.json()['prestito']}
+        self.assertEqual(stati, {'proprieta', 'affidato', 'prestato'})
+
+
+class TagApiTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.gestore = grant_gestore(User.objects.create_user(username='tag-g', password='pass'))
+        self.limited = User.objects.create_user(username='tag-l', password='pass')
+        Categoria.objects.get_or_create(slug='profeti', defaults={'nome': 'Profeti', 'ordine': 1})
+        self.costume = Inventario.objects.create(
+            codice='00501',
+            nome='Mantello tag',
+            categoria='profeti',
+            descrizione='blu scuro',
+        )
+        self.client = APIClient()
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def test_gestore_can_create_and_assign_tags(self):
+        self._auth(self.gestore)
+        created = self.client.post(
+            reverse('wardrobe:tags-list-create'),
+            data={'nome': 'Epoca romana'},
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()['nome'], 'Epoca romana')
+
+        patched = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'tags': ['Epoca romana', 'Lino']},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 200, patched.content)
+        names = {t['nome'] for t in patched.json()['tags']}
+        self.assertEqual(names, {'Epoca romana', 'Lino'})
+        self.assertEqual(Tag.objects.count(), 2)
+
+    def test_case_insensitive_unique_and_reuse(self):
+        self._auth(self.gestore)
+        first = self.client.post(
+            reverse('wardrobe:tags-list-create'),
+            data={'nome': 'Velluto'},
+            format='json',
+        )
+        self.assertEqual(first.status_code, 201)
+        dup = self.client.post(
+            reverse('wardrobe:tags-list-create'),
+            data={'nome': 'velluto'},
+            format='json',
+        )
+        self.assertEqual(dup.status_code, 400)
+
+        patched = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'tags': ['VELLUTO', 'Nuovo']},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 200)
+        self.assertEqual(Tag.objects.count(), 2)
+        self.assertEqual(
+            {t['nome'].casefold() for t in patched.json()['tags']},
+            {'velluto', 'nuovo'},
+        )
+
+    def test_rejects_size_as_tag(self):
+        self._auth(self.gestore)
+        for nome in ('S', 'm', 'XL'):
+            response = self.client.post(
+                reverse('wardrobe:tags-list-create'),
+                data={'nome': nome},
+                format='json',
+            )
+            self.assertEqual(response.status_code, 400, nome)
+
+        denied = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'tags': ['L']},
+            format='json',
+        )
+        self.assertEqual(denied.status_code, 400)
+
+    def test_search_and_filter_by_tag(self):
+        self._auth(self.gestore)
+        tag = Tag.objects.create(nome='Cerimonia')
+        self.costume.tags.add(tag)
+        other = Inventario.objects.create(
+            codice='00502',
+            nome='Altro senza tag',
+            categoria='profeti',
+        )
+
+        self._auth(self.limited)
+        by_q = self.client.get(reverse('wardrobe:costumi-list-create'), {'q': 'cerimo'})
+        self.assertEqual(by_q.status_code, 200)
+        ids_q = {row['id'] for row in by_q.json()['results']}
+        self.assertIn(self.costume.id, ids_q)
+        self.assertNotIn(other.id, ids_q)
+
+        by_tag = self.client.get(
+            reverse('wardrobe:costumi-list-create'),
+            {'tag': str(tag.id)},
+        )
+        self.assertEqual(by_tag.status_code, 200)
+        ids_tag = {row['id'] for row in by_tag.json()['results']}
+        self.assertEqual(ids_tag, {self.costume.id})
+
+        by_name = self.client.get(
+            reverse('wardrobe:costumi-list-create'),
+            {'tag': 'Cerimonia'},
+        )
+        self.assertEqual(by_name.status_code, 200)
+        self.assertEqual({row['id'] for row in by_name.json()['results']}, {self.costume.id})
+
+    def test_limited_can_list_tags_but_not_mutate(self):
+        Tag.objects.create(nome='Visibile')
+        self._auth(self.limited)
+        listing = self.client.get(reverse('wardrobe:tags-list-create'))
+        self.assertEqual(listing.status_code, 200)
+        self.assertTrue(any(row['nome'] == 'Visibile' for row in listing.json()))
+
+        create = self.client.post(
+            reverse('wardrobe:tags-list-create'),
+            data={'nome': 'Hack'},
+            format='json',
+        )
+        self.assertEqual(create.status_code, 403)
+
+    def test_gestore_rename_and_delete_tag(self):
+        tag = Tag.objects.create(nome='Vecchio')
+        self.costume.tags.add(tag)
+        self._auth(self.gestore)
+        renamed = self.client.patch(
+            reverse('wardrobe:tags-detail', kwargs={'pk': tag.pk}),
+            data={'nome': 'Nuovo nome'},
+            format='json',
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json()['nome'], 'Nuovo nome')
+
+        deleted = self.client.delete(reverse('wardrobe:tags-detail', kwargs={'pk': tag.pk}))
+        self.assertEqual(deleted.status_code, 204)
+        self.assertFalse(Tag.objects.filter(pk=tag.pk).exists())
+        self.costume.refresh_from_db()
+        self.assertEqual(self.costume.tags.count(), 0)
+
+    def test_lista_voce_includes_costume_tags(self):
+        tag = Tag.objects.create(nome='Coro')
+        self.costume.tags.add(tag)
+        self._auth(self.gestore)
+        created = self.client.post(
+            reverse('wardrobe:liste-list-create'),
+            data={
+                'nome': 'Lista con tag',
+                'voci': [{'costume': self.costume.id, 'personaggio': 'Re'}],
+            },
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        voce = created.json()['voci'][0]
+        self.assertEqual(voce['costume_tags'], [{'id': tag.id, 'nome': 'Coro'}])
+
+    def test_meta_includes_tags(self):
+        Tag.objects.create(nome='MetaTag')
+        self._auth(self.limited)
+        meta = self.client.get(reverse('wardrobe:costumi-meta'))
+        self.assertEqual(meta.status_code, 200)
+        names = {row['nome'] for row in meta.json()['tags']}
+        self.assertIn('MetaTag', names)

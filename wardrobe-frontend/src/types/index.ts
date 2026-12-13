@@ -46,6 +46,38 @@ export interface TagliaStock {
   quantita: number;
 }
 
+export type StatoPrestito = 'proprieta' | 'affidato' | 'prestato';
+
+export interface TagBrief {
+  id: number;
+  nome: string;
+}
+
+export interface TagItem extends TagBrief {
+  count: number;
+  can_delete: boolean;
+  creata_il: string;
+  aggiornata_il: string;
+}
+
+export interface TagWritePayload {
+  nome: string;
+}
+
+export interface MovimentoPrestito {
+  id: number;
+  stato: StatoPrestito;
+  stato_label: string;
+  ente: string;
+  data_inizio: string | null;
+  data_fine: string | null;
+  indeterminato: boolean;
+  note: string;
+  registrato_da: number;
+  registrato_da_username: string;
+  registrato_il: string;
+}
+
 export interface InventarioItem {
   id: number;
   codice: string;
@@ -56,6 +88,15 @@ export interface InventarioItem {
   has_immagine: boolean;
   foto?: FotoCostume[];
   taglie_stock: TagliaStock[];
+  tags: TagBrief[];
+  stato_prestito: StatoPrestito;
+  stato_prestito_label: string;
+  prestito_ente: string;
+  prestito_data_inizio: string | null;
+  prestito_data_fine: string | null;
+  prestito_indeterminato: boolean;
+  prestito_note: string;
+  movimenti_prestito?: MovimentoPrestito[];
 }
 
 /** Alias esplicito per il dominio costumi (stesso payload API). */
@@ -66,6 +107,13 @@ export interface CostumeWritePayload {
   descrizione?: string;
   categoria: CostumeCategoria;
   taglie_stock?: TagliaStock[];
+  tags?: string[];
+  stato_prestito?: StatoPrestito;
+  prestito_ente?: string;
+  prestito_data_inizio?: string | null;
+  prestito_data_fine?: string | null;
+  prestito_indeterminato?: boolean;
+  prestito_note?: string;
 }
 
 export interface CostumiListResponse {
@@ -81,15 +129,31 @@ export interface CostumiMetaCategoria {
   count: number;
 }
 
+export interface CostumiMetaPrestito {
+  stato: StatoPrestito;
+  label: string;
+  count: number;
+}
+
+export interface CostumiMetaTag {
+  id: number;
+  nome: string;
+  count: number;
+}
+
 export interface CostumiMeta {
   totale: number;
   categorie: CostumiMetaCategoria[];
+  prestito?: CostumiMetaPrestito[];
+  tags?: CostumiMetaTag[];
 }
 
 export interface CostumiListParams {
   q?: string;
   categoria?: CostumeCategoria | '';
   taglia?: CostumeTaglia | '';
+  prestito?: StatoPrestito | '';
+  tag?: number | string;
   dal?: string;
   al?: string;
   page?: number;
@@ -156,6 +220,7 @@ export interface VoceLista {
   costume_codice: string;
   costume_nome: string;
   costume_has_immagine: boolean;
+  costume_tags?: TagBrief[];
   taglia: CostumeTaglia | '';
   personaggio: string;
   ordine: number;

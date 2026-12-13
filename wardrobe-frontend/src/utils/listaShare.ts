@@ -1,4 +1,4 @@
-import type { Lista, VoceLista } from '../types';
+import type { Lista, TagBrief, VoceLista } from '../types';
 
 /** Format ISO yyyy-mm-dd (or datetime) as dd/mm/yyyy for Italian UI. */
 export function formatDateIt(value: string | null | undefined): string {
@@ -28,15 +28,27 @@ export function formatListaPeriodo(
   return '';
 }
 
-function formatVoceLine(voce: Pick<VoceLista, 'costume_nome' | 'taglia' | 'personaggio'>, index: number): string {
+function formatTags(tags: TagBrief[] | undefined): string {
+  if (!tags || tags.length === 0) return '';
+  return tags.map((t) => t.nome).join(', ');
+}
+
+function formatVoceLine(
+  voce: Pick<VoceLista, 'costume_nome' | 'taglia' | 'personaggio' | 'costume_tags'>,
+  index: number,
+): string {
   const parts = [voce.costume_nome];
   if (voce.taglia) parts.push(`taglia ${voce.taglia}`);
+  const tagsLabel = formatTags(voce.costume_tags);
+  if (tagsLabel) parts.push(`tag: ${tagsLabel}`);
   if (voce.personaggio?.trim()) parts.push(voce.personaggio.trim());
   return `${index + 1}. ${parts.join(' — ')}`;
 }
 
 export type ListaShareSource = Pick<Lista, 'nome' | 'data_inizio' | 'data_fine' | 'note'> & {
-  voci: Array<Pick<VoceLista, 'costume_nome' | 'taglia' | 'personaggio' | 'ordine'>>;
+  voci: Array<
+    Pick<VoceLista, 'costume_nome' | 'taglia' | 'personaggio' | 'ordine' | 'costume_tags'>
+  >;
 };
 
 /** Build plain-text body for WhatsApp / email / clipboard / Web Share. */

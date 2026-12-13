@@ -14,6 +14,8 @@ function toQuery(params: CostumiListParams): Record<string, string | number> {
   if (params.q?.trim()) query.q = params.q.trim();
   if (params.categoria) query.categoria = params.categoria;
   if (params.taglia) query.taglia = params.taglia;
+  if (params.prestito) query.prestito = params.prestito;
+  if (params.tag !== undefined && params.tag !== '') query.tag = params.tag;
   if (params.dal) query.dal = params.dal;
   if (params.al) query.al = params.al;
   if (params.page) query.page = params.page;

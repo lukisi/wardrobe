@@ -1,14 +1,90 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Max
 from rest_framework import serializers
 
-from .models import Categoria, FotoCostume, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import (
+    Categoria,
+    FotoCostume,
+    Inventario,
+    InventarioTaglia,
+    Lista,
+    MovimentoPrestito,
+    Prenotazione,
+    Tag,
+    VoceLista,
+)
 from .permissions import user_can_manage_costumi
 
 
 class TagliaStockSerializer(serializers.Serializer):
     taglia = serializers.ChoiceField(choices=[(t, t) for t in Inventario.TAGLIE_AMMESSE])
     quantita = serializers.IntegerField(min_value=1)
+
+
+class TagSerializer(serializers.ModelSerializer):
+    count = serializers.SerializerMethodField()
+    can_delete = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Tag
+        fields = [
+            'id',
+            'nome',
+            'count',
+            'can_delete',
+            'creata_il',
+            'aggiornata_il',
+        ]
+        read_only_fields = fields
+
+    def get_count(self, obj) -> int:
+        annotated = getattr(obj, '_costumi_count', None)
+        if annotated is not None:
+            return int(annotated)
+        return obj.costumi.count()
+
+    def get_can_delete(self, obj) -> bool:
+        request = self.context.get('request')
+        if not request or not user_can_manage_costumi(request.user):
+            return False
+        return True
+
+
+class TagWriteSerializer(serializers.Serializer):
+    nome = serializers.CharField(max_length=Tag.NOME_MAX_LENGTH)
+
+    def validate_nome(self, value):
+        nome = (value or '').strip()
+        if not nome:
+            raise serializers.ValidationError('Il nome del tag è obbligatorio')
+        if nome.casefold() in Tag.NOMI_RISERVATI_TAGLIA:
+            raise serializers.ValidationError(
+                'Le taglie (S/M/L/XL) non sono tag: usa lo stock per taglia.',
+            )
+        existing = Tag.find_by_nome(nome)
+        if existing and (self.instance is None or existing.pk != self.instance.pk):
+            raise serializers.ValidationError('Esiste già un tag con questo nome')
+        return nome
+
+    def create(self, validated_data):
+        tag = Tag(nome=validated_data['nome'])
+        tag.full_clean()
+        tag.save()
+        return tag
+
+    def update(self, instance, validated_data):
+        instance.nome = validated_data['nome']
+        instance.full_clean()
+        instance.save(update_fields=['nome', 'aggiornata_il'])
+        return instance
+
+
+class TagBriefSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Tag
+        fields = ['id', 'nome']
+        read_only_fields = fields
 
 
 class FotoCostumeSerializer(serializers.ModelSerializer):
@@ -28,10 +104,41 @@ class FotoCostumeSerializer(serializers.ModelSerializer):
         return obj.ordine == 0
 
 
+class MovimentoPrestitoSerializer(serializers.ModelSerializer):
+    registrato_da_username = serializers.CharField(
+        source='registrato_da.username',
+        read_only=True,
+    )
+    stato_label = serializers.CharField(source='get_stato_display', read_only=True)
+
+    class Meta:
+        model = MovimentoPrestito
+        fields = [
+            'id',
+            'stato',
+            'stato_label',
+            'ente',
+            'data_inizio',
+            'data_fine',
+            'indeterminato',
+            'note',
+            'registrato_da',
+            'registrato_da_username',
+            'registrato_il',
+        ]
+        read_only_fields = fields
+
+
 class CostumeSerializer(serializers.ModelSerializer):
     has_immagine = serializers.SerializerMethodField()
     foto = FotoCostumeSerializer(many=True, read_only=True)
     taglie_stock = TagliaStockSerializer(source='stock_taglie', many=True, read_only=True)
+    tags = TagBriefSerializer(many=True, read_only=True)
+    stato_prestito_label = serializers.CharField(
+        source='get_stato_prestito_display',
+        read_only=True,
+    )
+    movimenti_prestito = MovimentoPrestitoSerializer(many=True, read_only=True)
 
     class Meta:
         model = Inventario
@@ -44,8 +151,26 @@ class CostumeSerializer(serializers.ModelSerializer):
             'has_immagine',
             'foto',
             'taglie_stock',
+            'tags',
+            'stato_prestito',
+            'stato_prestito_label',
+            'prestito_ente',
+            'prestito_data_inizio',
+            'prestito_data_fine',
+            'prestito_indeterminato',
+            'prestito_note',
+            'movimenti_prestito',
         ]
-        read_only_fields = ['id', 'codice', 'has_immagine', 'foto', 'taglie_stock']
+        read_only_fields = [
+            'id',
+            'codice',
+            'has_immagine',
+            'foto',
+            'taglie_stock',
+            'tags',
+            'stato_prestito_label',
+            'movimenti_prestito',
+        ]
 
     def get_has_immagine(self, obj) -> bool:
         annotated = getattr(obj, '_has_immagine', None)
@@ -56,6 +181,10 @@ class CostumeSerializer(serializers.ModelSerializer):
 
 class CostumeWriteSerializer(serializers.ModelSerializer):
     taglie_stock = TagliaStockSerializer(many=True, required=False)
+    tags = serializers.ListField(
+        child=serializers.CharField(max_length=Tag.NOME_MAX_LENGTH),
+        required=False,
+    )
 
     class Meta:
         model = Inventario
@@ -64,6 +193,13 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
             'descrizione',
             'categoria',
             'taglie_stock',
+            'tags',
+            'stato_prestito',
+            'prestito_ente',
+            'prestito_data_inizio',
+            'prestito_data_fine',
+            'prestito_indeterminato',
+            'prestito_note',
         ]
 
     def validate_categoria(self, value):
@@ -87,6 +223,78 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
             cleaned.append(row)
         return cleaned
 
+    def validate_tags(self, value):
+        if value is None:
+            return []
+        cleaned = []
+        seen = set()
+        for raw in value:
+            nome = (raw or '').strip()
+            if not nome:
+                continue
+            if nome.casefold() in Tag.NOMI_RISERVATI_TAGLIA:
+                raise serializers.ValidationError(
+                    'Le taglie (S/M/L/XL) non sono tag: usa lo stock per taglia.',
+                )
+            key = nome.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(nome)
+        return cleaned
+
+    def validate(self, attrs):
+        instance = self.instance
+        stato = attrs.get(
+            'stato_prestito',
+            instance.stato_prestito if instance else Inventario.StatoPrestito.PROPRIETA,
+        )
+        ente = attrs.get(
+            'prestito_ente',
+            instance.prestito_ente if instance else '',
+        )
+        data_inizio = attrs.get(
+            'prestito_data_inizio',
+            instance.prestito_data_inizio if instance else None,
+        )
+        data_fine = attrs.get(
+            'prestito_data_fine',
+            instance.prestito_data_fine if instance else None,
+        )
+        indeterminato = attrs.get(
+            'prestito_indeterminato',
+            instance.prestito_indeterminato if instance else False,
+        )
+        note = attrs.get(
+            'prestito_note',
+            instance.prestito_note if instance else '',
+        )
+
+        probe = Inventario(
+            codice=instance.codice if instance else '00000',
+            nome=attrs.get('nome', instance.nome if instance else 'x'),
+            descrizione=attrs.get('descrizione', instance.descrizione if instance else ''),
+            categoria=attrs.get('categoria', instance.categoria if instance else 'x'),
+            stato_prestito=stato,
+            prestito_ente=ente,
+            prestito_data_inizio=data_inizio,
+            prestito_data_fine=data_fine,
+            prestito_indeterminato=indeterminato,
+            prestito_note=note,
+        )
+        try:
+            probe._validate_prestito_fields()
+        except DjangoValidationError as exc:
+            if hasattr(exc, 'message_dict'):
+                raise serializers.ValidationError(exc.message_dict) from exc
+            raise serializers.ValidationError({'detail': list(exc.messages)}) from exc
+
+        attrs['prestito_ente'] = probe.prestito_ente
+        attrs['prestito_note'] = probe.prestito_note
+        attrs['prestito_data_fine'] = probe.prestito_data_fine
+        attrs['prestito_indeterminato'] = probe.prestito_indeterminato
+        return attrs
+
     @staticmethod
     def _sync_stock(costume: Inventario, stock_rows: list[dict]) -> None:
         costume.stock_taglie.all().delete()
@@ -100,21 +308,75 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
             if row['quantita'] > 0
         ])
 
+    @staticmethod
+    def _resolve_tags(names: list[str]) -> list[Tag]:
+        tags: list[Tag] = []
+        for nome in names:
+            existing = Tag.find_by_nome(nome)
+            if existing:
+                tags.append(existing)
+                continue
+            tag = Tag(nome=nome)
+            tag.full_clean()
+            tag.save()
+            tags.append(tag)
+        return tags
+
+    @staticmethod
+    def _record_movimento_if_changed(
+        costume: Inventario,
+        before: dict | None,
+        user,
+    ) -> None:
+        if user is None or not getattr(user, 'is_authenticated', False):
+            return
+        after = costume.snapshot_prestito()
+        if before is not None and before == after:
+            return
+        # Registra anche la creazione se non è di proprietà «vuota»,
+        # e ogni cambiamento successivo.
+        if before is None and after['stato'] == Inventario.StatoPrestito.PROPRIETA and not after['ente']:
+            return
+        MovimentoPrestito.objects.create(
+            costume=costume,
+            stato=after['stato'],
+            ente=after['ente'],
+            data_inizio=after['data_inizio'],
+            data_fine=after['data_fine'],
+            indeterminato=after['indeterminato'],
+            note=after['note'],
+            registrato_da=user,
+        )
+
     def create(self, validated_data):
         stock = validated_data.pop('taglie_stock', [])
+        tag_names = validated_data.pop('tags', serializers.empty)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None) if request else None
         with transaction.atomic():
             item = Inventario.objects.create(**validated_data)
             self._sync_stock(item, stock)
+            if tag_names is not serializers.empty:
+                item.tags.set(self._resolve_tags(tag_names))
+            self._record_movimento_if_changed(item, None, user)
         return item
 
     def update(self, instance, validated_data):
         stock = validated_data.pop('taglie_stock', serializers.empty)
+        tag_names = validated_data.pop('tags', serializers.empty)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None) if request else None
+        before = instance.snapshot_prestito()
         with transaction.atomic():
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
+            instance.full_clean()
             instance.save()
             if stock is not serializers.empty:
                 self._sync_stock(instance, stock)
+            if tag_names is not serializers.empty:
+                instance.tags.set(self._resolve_tags(tag_names))
+            self._record_movimento_if_changed(instance, before, user)
         return instance
 
 
@@ -172,6 +434,7 @@ class VoceListaSerializer(serializers.ModelSerializer):
     costume_codice = serializers.CharField(source='costume.codice', read_only=True)
     costume_nome = serializers.CharField(source='costume.nome', read_only=True)
     costume_has_immagine = serializers.SerializerMethodField()
+    costume_tags = TagBriefSerializer(source='costume.tags', many=True, read_only=True)
 
     class Meta:
         model = VoceLista
@@ -181,6 +444,7 @@ class VoceListaSerializer(serializers.ModelSerializer):
             'costume_codice',
             'costume_nome',
             'costume_has_immagine',
+            'costume_tags',
             'taglia',
             'personaggio',
             'ordine',
@@ -190,6 +454,7 @@ class VoceListaSerializer(serializers.ModelSerializer):
             'costume_codice',
             'costume_nome',
             'costume_has_immagine',
+            'costume_tags',
         ]
 
     def get_costume_has_immagine(self, obj) -> bool:
