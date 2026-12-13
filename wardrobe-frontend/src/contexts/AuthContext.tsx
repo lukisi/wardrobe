@@ -1,7 +1,7 @@
 import { createContext, useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import api from '../services/api';
-import { fetchMe } from '../services/auth';
+import { fetchMe, meToAuthUser } from '../services/auth';
 import type { AuthUser, LoginResponse } from '../types';
 import { AUTH_LOGOUT_EVENT, AUTH_TOKEN_KEY, AUTH_USER_KEY } from '../constants/auth';
 
@@ -10,6 +10,7 @@ interface AuthState {
   token: string | null;
   user: AuthUser | null;
   canManageCostumi: boolean;
+  canManageUsers: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   refreshMe: () => Promise<void>;
@@ -48,13 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applyMe = useCallback(async () => {
     const me = await fetchMe();
-    const nextUser: AuthUser = {
-      id: me.id,
-      username: me.username,
-      is_staff: me.is_staff,
-      is_superuser: me.is_superuser,
-      can_manage_costumi: me.can_manage_costumi,
-    };
+    const nextUser = meToAuthUser(me);
     setUser(nextUser);
     persistUser(nextUser);
   }, []);
@@ -67,19 +62,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(AUTH_TOKEN_KEY, newToken);
 
     // Placeholder until /api/me resolves (keeps username visible immediately).
-    const provisional: AuthUser = { username, can_manage_costumi: false };
+    const provisional: AuthUser = {
+      username,
+      can_manage_costumi: false,
+      can_manage_users: false,
+    };
     setUser(provisional);
     persistUser(provisional);
 
     try {
       const me = await fetchMe();
-      const nextUser: AuthUser = {
-        id: me.id,
-        username: me.username,
-        is_staff: me.is_staff,
-        is_superuser: me.is_superuser,
-        can_manage_costumi: me.can_manage_costumi,
-      };
+      const nextUser = meToAuthUser(me);
       setUser(nextUser);
       persistUser(nextUser);
     } catch (err) {
@@ -110,6 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     user,
     isAuthenticated: !!token,
     canManageCostumi: Boolean(user?.can_manage_costumi),
+    canManageUsers: Boolean(user?.can_manage_users),
     login,
     logout,
     refreshMe,

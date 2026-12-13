@@ -1,3 +1,5 @@
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Max
@@ -14,7 +16,18 @@ from .models import (
     Tag,
     VoceLista,
 )
-from .permissions import user_can_manage_costumi
+from .passwords import generate_readable_password
+from .permissions import (
+    ROLE_AMMINISTRATORE,
+    ROLE_CHOICES,
+    count_active_amministratori,
+    get_user_role,
+    get_user_role_label,
+    set_user_role,
+    user_can_manage_costumi,
+)
+
+UserModel = get_user_model()
 
 
 class TagliaStockSerializer(serializers.Serializer):
@@ -706,3 +719,219 @@ class CategoriaWriteSerializer(serializers.Serializer):
         instance.nome = validated_data['nome']
         instance.save(update_fields=['nome', 'aggiornata_il'])
         return instance
+
+
+# ---------------------------------------------------------------------------
+# Utenti / ruoli
+# ---------------------------------------------------------------------------
+
+
+class UtenteSerializer(serializers.ModelSerializer):
+    ruolo = serializers.SerializerMethodField()
+    ruolo_label = serializers.SerializerMethodField()
+    is_privileged = serializers.SerializerMethodField()
+
+    class Meta:
+        model = UserModel
+        fields = [
+            'id',
+            'username',
+            'first_name',
+            'last_name',
+            'email',
+            'is_active',
+            'ruolo',
+            'ruolo_label',
+            'is_staff',
+            'is_superuser',
+            'is_privileged',
+            'date_joined',
+        ]
+        read_only_fields = fields
+
+    def get_ruolo(self, obj) -> str:
+        return get_user_role(obj)
+
+    def get_ruolo_label(self, obj) -> str:
+        return get_user_role_label(obj)
+
+    def get_is_privileged(self, obj) -> bool:
+        """Staff/superuser cannot be edited via the in-app UI."""
+        return bool(obj.is_staff or obj.is_superuser)
+
+
+class UtenteWriteSerializer(serializers.Serializer):
+    username = serializers.CharField(max_length=150, required=False)
+    first_name = serializers.CharField(max_length=150, allow_blank=True, required=False)
+    last_name = serializers.CharField(max_length=150, allow_blank=True, required=False)
+    email = serializers.EmailField(allow_blank=True, required=False)
+    ruolo = serializers.ChoiceField(choices=ROLE_CHOICES, required=False)
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    is_active = serializers.BooleanField(required=False)
+
+    def validate_username(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError('Username obbligatorio.')
+        qs = UserModel.objects.filter(username__iexact=value)
+        instance = self.instance
+        if instance is not None:
+            qs = qs.exclude(pk=instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('Username già in uso.')
+        return value
+
+    def validate_password(self, value):
+        if value in (None, ''):
+            return value
+        validate_password(value)
+        return value
+
+    def validate(self, attrs):
+        creating = self.instance is None
+        if creating and not attrs.get('username'):
+            raise serializers.ValidationError({'username': 'Username obbligatorio.'})
+        if creating and not attrs.get('ruolo'):
+            raise serializers.ValidationError({'ruolo': 'Ruolo obbligatorio.'})
+        return attrs
+
+    def _assert_not_privileged(self, user):
+        if user.is_staff or user.is_superuser:
+            raise serializers.ValidationError(
+                'Non è possibile creare o modificare utenti staff/superuser da questa pagina.'
+            )
+
+    def _assert_can_change_role_or_active(self, user, new_role=None, new_active=None):
+        request = self.context.get('request')
+        actor = getattr(request, 'user', None) if request else None
+
+        current_role = get_user_role(user)
+        role_after = new_role if new_role is not None else current_role
+        active_after = user.is_active if new_active is None else new_active
+
+        if actor and actor.pk == user.pk:
+            if new_active is False:
+                raise serializers.ValidationError(
+                    'Non puoi disattivare il tuo stesso account.'
+                )
+            if (
+                current_role == ROLE_AMMINISTRATORE
+                and role_after != ROLE_AMMINISTRATORE
+            ):
+                raise serializers.ValidationError(
+                    'Non puoi rimuovere il ruolo Amministratore da te stesso.'
+                )
+
+        # Losing an active Amministratore slot?
+        was_active_admin = (
+            user.is_active and current_role == ROLE_AMMINISTRATORE
+        )
+        will_be_active_admin = (
+            active_after and role_after == ROLE_AMMINISTRATORE
+        )
+        if was_active_admin and not will_be_active_admin:
+            if count_active_amministratori() <= 1:
+                raise serializers.ValidationError(
+                    'Deve restare almeno un Amministratore attivo.'
+                )
+
+    def create(self, validated_data):
+        password = validated_data.pop('password', None) or ''
+        ruolo = validated_data.pop('ruolo')
+        is_active = validated_data.pop('is_active', True)
+
+        if not password:
+            password = generate_readable_password()
+        else:
+            validate_password(password)
+
+        user = UserModel(
+            username=validated_data['username'],
+            first_name=validated_data.get('first_name', ''),
+            last_name=validated_data.get('last_name', ''),
+            email=validated_data.get('email', ''),
+            is_active=is_active,
+            is_staff=False,
+            is_superuser=False,
+        )
+        user.set_password(password)
+        user.save()
+        set_user_role(user, ruolo)
+        # Return the initial password once so the admin can copy it.
+        user._initial_password = password
+        return user
+
+    def update(self, instance, validated_data):
+        self._assert_not_privileged(instance)
+
+        new_role = validated_data.get('ruolo')
+        new_active = validated_data.get('is_active')
+        self._assert_can_change_role_or_active(
+            instance,
+            new_role=new_role,
+            new_active=new_active,
+        )
+
+        if 'username' in validated_data:
+            instance.username = validated_data['username']
+        if 'first_name' in validated_data:
+            instance.first_name = validated_data['first_name']
+        if 'last_name' in validated_data:
+            instance.last_name = validated_data['last_name']
+        if 'email' in validated_data:
+            instance.email = validated_data['email']
+        if 'is_active' in validated_data:
+            instance.is_active = validated_data['is_active']
+
+        # Never allow elevating to staff via this API.
+        instance.is_staff = False
+        instance.is_superuser = False
+        instance.save()
+
+        if new_role is not None:
+            set_user_role(instance, new_role)
+
+        return instance
+
+
+class CambiaPasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True)
+
+    def validate_current_password(self, value):
+        user = self.context['request'].user
+        if not user.check_password(value):
+            raise serializers.ValidationError('Password attuale non corretta.')
+        return value
+
+    def validate_new_password(self, value):
+        validate_password(value, user=self.context['request'].user)
+        return value
+
+    def save(self, **kwargs):
+        user = self.context['request'].user
+        user.set_password(self.validated_data['new_password'])
+        user.save(update_fields=['password'])
+        return user
+
+
+class ReimpostaPasswordSerializer(serializers.Serializer):
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
+
+    def validate_password(self, value):
+        if value in (None, ''):
+            return value
+        validate_password(value)
+        return value
+
+    def save(self, **kwargs):
+        user = self.context['user']
+        password = self.validated_data.get('password') or ''
+        if not password:
+            password = generate_readable_password()
+        else:
+            validate_password(password)
+        user.set_password(password)
+        user.save(update_fields=['password'])
+        user._initial_password = password
+        return user

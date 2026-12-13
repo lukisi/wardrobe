@@ -164,6 +164,10 @@ class Inventario(models.Model):
                 'gestisce_costumi',
                 'Può gestire costumi, foto, stock, categorie e prenotazioni',
             ),
+            (
+                'gestisce_utenti',
+                'Può gestire utenti e ruoli dell\'applicazione',
+            ),
         ]
 
     def __str__(self):

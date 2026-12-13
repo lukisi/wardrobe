@@ -16,11 +16,16 @@ from .models import (
     Tag,
     VoceLista,
 )
-from .permissions import GESTORI_COSTUMI_GROUP
+from .permissions import (
+    AMMINISTRATORI_GROUP,
+    COLLABORATORI_GROUP,
+    GESTORI_COSTUMI_GROUP,
+    get_user_role_label,
+)
 
 
 # ---------------------------------------------------------------------------
-# Users: create limited viewers (no Gestori group) or promote via Groups
+# Users: prefer in-app Utenti page; Django admin remains for staff/superuser
 # ---------------------------------------------------------------------------
 
 admin.site.unregister(User)
@@ -33,7 +38,7 @@ class UserAdmin(DjangoUserAdmin):
         'email',
         'is_staff',
         'is_superuser',
-        'is_gestore_costumi',
+        'ruolo_app',
         'is_active',
     )
     list_filter = ('is_staff', 'is_superuser', 'is_active', 'groups')
@@ -45,20 +50,19 @@ class UserAdmin(DjangoUserAdmin):
         opts = dict(opts)
         if name == 'Permissions':
             opts['description'] = (
-                f'<strong>Utente limitato</strong> (vede costumi/categorie/prenotazioni; '
-                f'gestisce solo le proprie liste): crea senza Staff e senza il gruppo '
-                f'«{GESTORI_COSTUMI_GROUP}».<br>'
-                f'<strong>Promuovi a gestore:</strong> aggiungi «{GESTORI_COSTUMI_GROUP}» '
-                f'oppure spunta Staff/Superuser.'
+                f'Ruoli app (un gruppo per utente): '
+                f'«{AMMINISTRATORI_GROUP}» (gestione utenti + costumi), '
+                f'«{GESTORI_COSTUMI_GROUP}», «{COLLABORATORI_GROUP}» (solo lettura catalogo + '
+                f'proprie liste).<br>'
+                f'Preferisci la pagina <strong>Utenti</strong> nell’app per creare/modificare '
+                f'utenti non-staff. Staff/Superuser restano gestibili solo da qui.'
             )
         fieldsets.append((name, opts))
     fieldsets = tuple(fieldsets)
 
-    @admin.display(boolean=True, description='Gestore costumi')
-    def is_gestore_costumi(self, obj: User) -> bool:
-        if obj.is_superuser or obj.is_staff:
-            return True
-        return obj.groups.filter(name=GESTORI_COSTUMI_GROUP).exists()
+    @admin.display(description='Ruolo app')
+    def ruolo_app(self, obj: User) -> str:
+        return get_user_role_label(obj)
 
 
 @admin.register(Categoria)

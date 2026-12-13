@@ -17,7 +17,19 @@ from .immagine import (
     prepare_costume_image,
 )
 from .models import Categoria, FotoCostume, Inventario, Lista, MovimentoPrestito, Tag, VoceLista
-from .permissions import GESTISCE_COSTUMI_CODENAME, GESTORI_COSTUMI_GROUP
+from .passwords import generate_readable_password
+from .permissions import (
+    AMMINISTRATORI_GROUP,
+    COLLABORATORI_GROUP,
+    GESTISCE_COSTUMI_CODENAME,
+    GESTISCE_UTENTI_CODENAME,
+    GESTORI_COSTUMI_GROUP,
+    ROLE_AMMINISTRATORE,
+    ROLE_COLLABORATORE,
+    ROLE_GESTORE_COSTUMI,
+    get_user_role,
+    set_user_role,
+)
 
 
 def _png_bytes(width: int, height: int, color=(10, 20, 30)) -> bytes:
@@ -27,15 +39,47 @@ def _png_bytes(width: int, height: int, color=(10, 20, 30)) -> bytes:
     return buf.getvalue()
 
 
+def _ensure_role_groups():
+    """Ensure role groups + permissions exist (as migration 0013 would)."""
+    from django.contrib.contenttypes.models import ContentType
+
+    ct = ContentType.objects.get_for_model(Inventario)
+    perm_costumi, _ = Permission.objects.get_or_create(
+        content_type=ct,
+        codename=GESTISCE_COSTUMI_CODENAME,
+        defaults={'name': 'Può gestire costumi'},
+    )
+    perm_utenti, _ = Permission.objects.get_or_create(
+        content_type=ct,
+        codename=GESTISCE_UTENTI_CODENAME,
+        defaults={'name': 'Può gestire utenti'},
+    )
+    amministratori, _ = Group.objects.get_or_create(name=AMMINISTRATORI_GROUP)
+    amministratori.permissions.add(perm_costumi, perm_utenti)
+    gestori, _ = Group.objects.get_or_create(name=GESTORI_COSTUMI_GROUP)
+    gestori.permissions.add(perm_costumi)
+    Group.objects.get_or_create(name=COLLABORATORI_GROUP)
+    return amministratori, gestori
+
+
 def grant_gestore(user):
     """Add user to Gestori costumi (permission from migration 0011)."""
-    group, _ = Group.objects.get_or_create(name=GESTORI_COSTUMI_GROUP)
-    perm = Permission.objects.get(
-        content_type__app_label='wardrobe',
-        codename=GESTISCE_COSTUMI_CODENAME,
-    )
-    group.permissions.add(perm)
-    user.groups.add(group)
+    _ensure_role_groups()
+    set_user_role(user, ROLE_GESTORE_COSTUMI)
+    return user
+
+
+def grant_amministratore(user):
+    """Add user to Amministratori (gestisce_utenti + gestisce_costumi)."""
+    _ensure_role_groups()
+    set_user_role(user, ROLE_AMMINISTRATORE)
+    return user
+
+
+def grant_collaboratore(user):
+    """Add user to Collaboratori (no management permissions)."""
+    _ensure_role_groups()
+    set_user_role(user, ROLE_COLLABORATORE)
     return user
 
 
@@ -452,16 +496,22 @@ class GestoriCostumiPermissionTests(TestCase):
         ok = self.client.get(reverse('wardrobe:me'))
         self.assertEqual(ok.status_code, 200)
         self.assertTrue(ok.json()['can_manage_costumi'])
+        self.assertFalse(ok.json()['can_manage_users'])
+        self.assertEqual(ok.json()['ruolo'], ROLE_GESTORE_COSTUMI)
         self.assertEqual(ok.json()['username'], 'gestore')
 
         self._auth(self.limited)
         limited = self.client.get(reverse('wardrobe:me'))
         self.assertEqual(limited.status_code, 200)
         self.assertFalse(limited.json()['can_manage_costumi'])
+        self.assertFalse(limited.json()['can_manage_users'])
+        self.assertEqual(limited.json()['ruolo'], ROLE_COLLABORATORE)
 
         self._auth(self.staff)
         staff = self.client.get(reverse('wardrobe:me'))
         self.assertTrue(staff.json()['can_manage_costumi'])
+        self.assertTrue(staff.json()['can_manage_users'])
+        self.assertEqual(staff.json()['ruolo'], ROLE_AMMINISTRATORE)
 
     def test_limited_can_view_costumi_but_not_create(self):
         self._auth(self.limited)
@@ -817,3 +867,225 @@ class TagApiTests(TestCase):
         self.assertEqual(meta.status_code, 200)
         names = {row['nome'] for row in meta.json()['tags']}
         self.assertIn('MetaTag', names)
+
+
+class UtentiRoleManagementTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        _ensure_role_groups()
+        self.admin_user = grant_amministratore(
+            User.objects.create_user(
+                username='capo',
+                password='pass-capo',
+                first_name='Capo',
+                last_name='Admin',
+            )
+        )
+        self.admin2 = grant_amministratore(
+            User.objects.create_user(username='vice', password='pass-vice')
+        )
+        self.gestore = grant_gestore(
+            User.objects.create_user(username='gestore2', password='pass')
+        )
+        self.collab = grant_collaboratore(
+            User.objects.create_user(username='collab', password='pass')
+        )
+        self.staff = User.objects.create_user(
+            username='staffer2',
+            password='pass',
+            is_staff=True,
+        )
+        self.client = APIClient()
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def test_utenti_list_forbidden_without_permission(self):
+        self._auth(self.gestore)
+        response = self.client.get(reverse('wardrobe:utenti-list-create'))
+        self.assertEqual(response.status_code, 403)
+
+        self._auth(self.collab)
+        response = self.client.get(reverse('wardrobe:utenti-list-create'))
+        self.assertEqual(response.status_code, 403)
+
+    def test_amministratore_can_list_and_create_user(self):
+        self._auth(self.admin_user)
+        listing = self.client.get(reverse('wardrobe:utenti-list-create'))
+        self.assertEqual(listing.status_code, 200)
+        usernames = {row['username'] for row in listing.json()}
+        self.assertIn('capo', usernames)
+        self.assertIn('collab', usernames)
+
+        created = self.client.post(
+            reverse('wardrobe:utenti-list-create'),
+            data={
+                'username': 'nuovo',
+                'first_name': 'Nuovo',
+                'last_name': 'Utente',
+                'email': 'nuovo@example.com',
+                'ruolo': ROLE_COLLABORATORE,
+            },
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        body = created.json()
+        self.assertEqual(body['username'], 'nuovo')
+        self.assertEqual(body['ruolo'], ROLE_COLLABORATORE)
+        self.assertTrue(body['is_active'])
+        self.assertFalse(body['is_staff'])
+        self.assertIn('password', body)
+        self.assertTrue(body['password'])
+
+        User = get_user_model()
+        user = User.objects.get(username='nuovo')
+        self.assertTrue(user.check_password(body['password']))
+        self.assertEqual(get_user_role(user), ROLE_COLLABORATORE)
+
+    def test_create_with_explicit_password(self):
+        self._auth(self.admin_user)
+        created = self.client.post(
+            reverse('wardrobe:utenti-list-create'),
+            data={
+                'username': 'conpass',
+                'ruolo': ROLE_GESTORE_COSTUMI,
+                'password': 'PasswordSicura99',
+            },
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()['password'], 'PasswordSicura99')
+        self.assertEqual(created.json()['ruolo'], ROLE_GESTORE_COSTUMI)
+
+    def test_cannot_edit_staff_user(self):
+        self._auth(self.admin_user)
+        patched = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.staff.pk}),
+            data={'first_name': 'Hack'},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 403)
+
+    def test_cannot_deactivate_self(self):
+        self._auth(self.admin_user)
+        patched = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.admin_user.pk}),
+            data={'is_active': False},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 400)
+
+    def test_cannot_remove_own_amministratore(self):
+        self._auth(self.admin_user)
+        patched = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.admin_user.pk}),
+            data={'ruolo': ROLE_GESTORE_COSTUMI},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 400)
+
+    def test_must_keep_one_active_amministratore(self):
+        self._auth(self.admin_user)
+        demoted = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.admin2.pk}),
+            data={'ruolo': ROLE_GESTORE_COSTUMI},
+            format='json',
+        )
+        self.assertEqual(demoted.status_code, 200)
+        self.admin_user.refresh_from_db()
+        self.admin2.refresh_from_db()
+        self.assertEqual(get_user_role(self.admin2), ROLE_GESTORE_COSTUMI)
+
+        # Staff can manage users but must not remove the last Amministratore.
+        self._auth(self.staff)
+        deactivate_last = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.admin_user.pk}),
+            data={'is_active': False},
+            format='json',
+        )
+        self.assertEqual(deactivate_last.status_code, 400)
+
+        demote_last = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.admin_user.pk}),
+            data={'ruolo': ROLE_COLLABORATORE},
+            format='json',
+        )
+        self.assertEqual(demote_last.status_code, 400)
+
+    def test_reimposta_password_and_toggle_active(self):
+        self._auth(self.admin_user)
+        reset = self.client.post(
+            reverse('wardrobe:utenti-reimposta-password', kwargs={'pk': self.collab.pk}),
+            data={},
+            format='json',
+        )
+        self.assertEqual(reset.status_code, 200)
+        new_password = reset.json()['password']
+        self.assertTrue(new_password)
+        self.collab.refresh_from_db()
+        self.assertTrue(self.collab.check_password(new_password))
+
+        deactivated = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.collab.pk}),
+            data={'is_active': False},
+            format='json',
+        )
+        self.assertEqual(deactivated.status_code, 200)
+        self.assertFalse(deactivated.json()['is_active'])
+
+        reactivated = self.client.patch(
+            reverse('wardrobe:utenti-detail', kwargs={'pk': self.collab.pk}),
+            data={'is_active': True},
+            format='json',
+        )
+        self.assertEqual(reactivated.status_code, 200)
+        self.assertTrue(reactivated.json()['is_active'])
+
+    def test_genera_password_endpoint(self):
+        self._auth(self.admin_user)
+        response = self.client.post(reverse('wardrobe:utenti-genera-password'))
+        self.assertEqual(response.status_code, 200)
+        password = response.json()['password']
+        self.assertRegex(password, r'^[A-Z][a-z]+-[A-Z][a-z]+-\d{3}$')
+
+    def test_cambia_password_for_any_user(self):
+        self._auth(self.collab)
+        bad = self.client.post(
+            reverse('wardrobe:me-cambia-password'),
+            data={'current_password': 'wrong', 'new_password': 'NuovaPassword88'},
+            format='json',
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        ok = self.client.post(
+            reverse('wardrobe:me-cambia-password'),
+            data={'current_password': 'pass', 'new_password': 'NuovaPassword88'},
+            format='json',
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.collab.refresh_from_db()
+        self.assertTrue(self.collab.check_password('NuovaPassword88'))
+
+    def test_readable_password_helper(self):
+        password = generate_readable_password()
+        self.assertRegex(password, r'^[A-Z][a-z]+-[A-Z][a-z]+-\d{3}$')
+
+    def test_role_legend_endpoint(self):
+        self._auth(self.admin_user)
+        response = self.client.get(reverse('wardrobe:utenti-ruoli'))
+        self.assertEqual(response.status_code, 200)
+        codes = [row['ruolo'] for row in response.json()]
+        self.assertEqual(
+            codes,
+            [ROLE_AMMINISTRATORE, ROLE_GESTORE_COSTUMI, ROLE_COLLABORATORE],
+        )
+
+    def test_me_exposes_can_manage_users_for_amministratore(self):
+        self._auth(self.admin_user)
+        me = self.client.get(reverse('wardrobe:me'))
+        self.assertEqual(me.status_code, 200)
+        self.assertTrue(me.json()['can_manage_users'])
+        self.assertTrue(me.json()['can_manage_costumi'])
+        self.assertEqual(me.json()['ruolo'], ROLE_AMMINISTRATORE)
+        self.assertEqual(me.json()['ruolo_label'], 'Amministratore')

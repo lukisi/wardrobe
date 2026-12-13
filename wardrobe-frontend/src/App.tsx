@@ -9,6 +9,7 @@ import Guida from './pages/Guida';
 import Prenotazioni from './pages/Prenotazioni';
 import Liste from './pages/Liste';
 import ListaEditor from './pages/ListaEditor';
+import Utenti from './pages/Utenti';
 import NotFound from './pages/NotFound';
 
 function App() {
@@ -71,6 +72,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <Guida />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/utenti"
+            element={
+              <ProtectedRoute>
+                <Utenti />
               </ProtectedRoute>
             }
           />

@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, timezone
 
-from django.contrib.auth import authenticate
+from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum, Value
@@ -28,7 +28,17 @@ from .models import (
     VoceLista,
 )
 from .pagination import CostumePagination
-from .permissions import CanManageCostumi, IsAuthenticatedOrReadOnlyAuthenticated, user_can_manage_costumi
+from .passwords import generate_readable_password
+from .permissions import (
+    ROLE_CHOICES,
+    ROLE_LABELS,
+    CanManageCostumi,
+    CanManageUsers,
+    IsAuthenticatedOrReadOnlyAuthenticated,
+    get_user_role,
+    user_can_manage_costumi,
+    user_can_manage_users,
+)
 from .prenotazioni import (
     assert_can_prenotare,
     disponibilita_costume,
@@ -36,6 +46,7 @@ from .prenotazioni import (
     overlapping_attive_qs,
 )
 from .serializers import (
+    CambiaPasswordSerializer,
     CategoriaSerializer,
     CategoriaWriteSerializer,
     CostumeSerializer,
@@ -45,10 +56,15 @@ from .serializers import (
     ListaWriteSerializer,
     PrenotazioneCreateSerializer,
     PrenotazioneSerializer,
+    ReimpostaPasswordSerializer,
     TagSerializer,
     TagWriteSerializer,
+    UtenteSerializer,
+    UtenteWriteSerializer,
     VoceListaAppendSerializer,
 )
+
+User = get_user_model()
 
 # Timestamp of process start (module import); used by /api/health/
 PROCESS_STARTED_AT = datetime.now(timezone.utc).isoformat()
@@ -208,19 +224,162 @@ class LoginView(APIView):
 class MeView(APIView):
     """
     GET /api/me/
-    Profilo corrente + flag can_manage_costumi per il frontend.
+    Profilo corrente + ruolo e flag di gestione per il frontend.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         user = request.user
+        ruolo = get_user_role(user)
         return Response({
             'id': user.id,
             'username': user.username,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
             'is_staff': bool(user.is_staff),
             'is_superuser': bool(user.is_superuser),
+            'ruolo': ruolo,
+            'ruolo_label': ROLE_LABELS[ruolo],
             'can_manage_costumi': user_can_manage_costumi(user),
+            'can_manage_users': user_can_manage_users(user),
         })
+
+
+class CambiaPasswordView(APIView):
+    """
+    POST /api/me/cambia-password/
+    Cambia la propria password (tutti gli utenti autenticati).
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        serializer = CambiaPasswordSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({'detail': 'Password aggiornata.'})
+
+
+class GeneraPasswordView(APIView):
+    """
+    POST /api/utenti/genera-password/
+    Genera una password leggibile da copiare (solo gestori utenti).
+    """
+    permission_classes = [permissions.IsAuthenticated, CanManageUsers]
+
+    def post(self, request):
+        return Response({'password': generate_readable_password()})
+
+
+class UtentiListCreateView(APIView):
+    """
+    GET  /api/utenti/
+    POST /api/utenti/
+    """
+    permission_classes = [permissions.IsAuthenticated, CanManageUsers]
+
+    def get(self, request):
+        users = User.objects.all().prefetch_related('groups').order_by(
+            'last_name', 'first_name', 'username',
+        )
+        return Response(UtenteSerializer(users, many=True).data)
+
+    def post(self, request):
+        serializer = UtenteWriteSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        payload = UtenteSerializer(user).data
+        payload['password'] = getattr(user, '_initial_password', None)
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class UtentiDetailView(APIView):
+    """
+    GET   /api/utenti/<id>/
+    PATCH /api/utenti/<id>/
+    """
+    permission_classes = [permissions.IsAuthenticated, CanManageUsers]
+
+    def get_object(self, pk):
+        return get_object_or_404(User.objects.prefetch_related('groups'), pk=pk)
+
+    def get(self, request, pk):
+        return Response(UtenteSerializer(self.get_object(pk)).data)
+
+    def patch(self, request, pk):
+        user = self.get_object(pk)
+        if user.is_staff or user.is_superuser:
+            return Response(
+                {'detail': 'Non è possibile modificare utenti staff/superuser da questa pagina.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = UtenteWriteSerializer(
+            user,
+            data=request.data,
+            partial=True,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response(UtenteSerializer(user).data)
+
+
+class UtentiReimpostaPasswordView(APIView):
+    """
+    POST /api/utenti/<id>/reimposta-password/
+    Body opzionale: {"password": "..."} — se assente, ne genera una leggibile.
+    """
+    permission_classes = [permissions.IsAuthenticated, CanManageUsers]
+
+    def post(self, request, pk):
+        user = get_object_or_404(User, pk=pk)
+        if user.is_staff or user.is_superuser:
+            return Response(
+                {'detail': 'Non è possibile reimpostare la password di utenti staff/superuser.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = ReimpostaPasswordSerializer(
+            data=request.data,
+            context={'request': request, 'user': user},
+        )
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response({
+            'detail': 'Password reimpostata.',
+            'password': getattr(user, '_initial_password', None),
+            'user': UtenteSerializer(user).data,
+        })
+
+
+class RuoliMetaView(APIView):
+    """
+    GET /api/utenti/ruoli/
+    Legenda ruoli per la pagina Utenti.
+    """
+    permission_classes = [permissions.IsAuthenticated, CanManageUsers]
+
+    def get(self, request):
+        descriptions = {
+            'amministratore': (
+                'Tutto ciò che può fare un Gestore costumi, più la gestione utenti.'
+            ),
+            'gestore_costumi': (
+                'Gestisce costumi, foto, stock, categorie, tag, prestiti, '
+                'prenotazioni e liste.'
+            ),
+            'collaboratore': (
+                'Consulta catalogo, categorie, tag e prenotazioni; gestisce solo '
+                'le proprie liste.'
+            ),
+        }
+        return Response([
+            {
+                'ruolo': code,
+                'label': label,
+                'descrizione': descriptions[code],
+            }
+            for code, label in ROLE_CHOICES
+        ])
 
 
 class CostumiListCreateView(generics.ListCreateAPIView):
