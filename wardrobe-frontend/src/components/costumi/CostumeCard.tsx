@@ -13,7 +13,11 @@ import {
 } from '@mui/material';
 import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
 import type { Costume } from '../../types';
-import { categoriaLabel, formatTaglieStock } from '../../constants/costumi';
+import {
+  categoriaLabel,
+  formatTaglieStock,
+  prestitoBadgeLabel,
+} from '../../constants/costumi';
 import { PLACEHOLDER_IMAGE } from '../../constants/immagine';
 import { useCostumeImageUrl } from '../../hooks/useCostumeImageUrl';
 
@@ -32,6 +36,8 @@ export default function CostumeCard({
 }: CostumeCardProps) {
   const { url, loading } = useCostumeImageUrl(costume.id, costume.has_immagine);
   const taglieLabel = formatTaglieStock(costume.taglie_stock);
+  const prestitoBadge = prestitoBadgeLabel(costume.stato_prestito);
+  const tags = costume.tags ?? [];
 
   return (
     <Card
@@ -82,6 +88,19 @@ export default function CostumeCard({
               color="primary"
               variant="outlined"
             />
+            {prestitoBadge && (
+              <Chip
+                size="small"
+                label={prestitoBadge}
+                color={costume.stato_prestito === 'prestato' ? 'warning' : 'secondary'}
+              />
+            )}
+            {tags.slice(0, 3).map((tag) => (
+              <Chip key={tag.id} size="small" label={tag.nome} variant="outlined" />
+            ))}
+            {tags.length > 3 && (
+              <Chip size="small" label={`+${tags.length - 3}`} variant="outlined" />
+            )}
           </Stack>
           <Box>
             <Typography variant="caption" color="text.secondary" component="span">

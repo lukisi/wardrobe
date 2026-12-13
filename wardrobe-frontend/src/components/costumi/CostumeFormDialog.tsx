@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Autocomplete,
   Box,
   Button,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   FormHelperText,
   IconButton,
   Stack,
@@ -14,6 +17,7 @@ import {
   Typography,
   CircularProgress,
   MenuItem,
+  createFilterOptions,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
@@ -26,10 +30,18 @@ import type {
   CostumeTaglia,
   CostumeWritePayload,
   CostumiMetaCategoria,
+  CostumiMetaTag,
   FotoCostume,
+  StatoPrestito,
   TagliaStock,
 } from '../../types';
-import { CATEGORIA_LABELS, CATEGORIA_OPTIONS, TAGLIE_OPTIONS } from '../../constants/costumi';
+import {
+  CATEGORIA_LABELS,
+  CATEGORIA_OPTIONS,
+  STATO_PRESTITO_LABELS,
+  STATO_PRESTITO_OPTIONS,
+  TAGLIE_OPTIONS,
+} from '../../constants/costumi';
 import { IMMAGINE_ACCEPT } from '../../constants/immagine';
 import { useCostumeFotoUrl } from '../../hooks/useCostumeFotoUrl';
 import { CostumeImageError, prepareCostumeImage } from '../../utils/prepareCostumeImage';
@@ -39,6 +51,11 @@ import {
   setCostumeFotoPrincipale,
   uploadCostumeFoto,
 } from '../../services/costumi';
+
+type TagOption = { inputValue?: string; nome: string };
+
+const filterTagOptions = createFilterOptions<TagOption>();
+const SIZE_TAG_NAMES = new Set(['s', 'm', 'l', 'xl']);
 
 export interface CostumeFormSubmit {
   payload: CostumeWritePayload;
@@ -54,6 +71,8 @@ interface CostumeFormDialogProps {
   onCostumeUpdated?: (costume: Costume) => void;
   /** Categorie dinamiche da meta/API; se assenti usa il fallback storico. */
   categorie?: CostumiMetaCategoria[] | null;
+  /** Tag disponibili da meta/API (per autocomplete). */
+  tagOptions?: CostumiMetaTag[] | null;
 }
 
 type StockForm = Record<CostumeTaglia, string>;
@@ -63,6 +82,13 @@ interface FormState {
   descrizione: string;
   categoria: CostumeCategoria;
   stock: StockForm;
+  tags: string[];
+  stato_prestito: StatoPrestito;
+  prestito_ente: string;
+  prestito_data_inizio: string;
+  prestito_data_fine: string;
+  prestito_indeterminato: boolean;
+  prestito_note: string;
 }
 
 const emptyStock = (): StockForm => ({ S: '0', M: '1', L: '0', XL: '0' });
@@ -72,6 +98,13 @@ const emptyForm = (defaultCategoria: CostumeCategoria = 'presepe_vivente'): Form
   descrizione: '',
   categoria: defaultCategoria,
   stock: emptyStock(),
+  tags: [],
+  stato_prestito: 'proprieta',
+  prestito_ente: '',
+  prestito_data_inizio: '',
+  prestito_data_fine: '',
+  prestito_indeterminato: false,
+  prestito_note: '',
 });
 
 function costumeToForm(costume: Costume): FormState {
@@ -86,6 +119,13 @@ function costumeToForm(costume: Costume): FormState {
     descrizione: costume.descrizione ?? '',
     categoria: costume.categoria,
     stock,
+    tags: (costume.tags ?? []).map((t) => t.nome),
+    stato_prestito: costume.stato_prestito ?? 'proprieta',
+    prestito_ente: costume.prestito_ente ?? '',
+    prestito_data_inizio: costume.prestito_data_inizio?.slice(0, 10) ?? '',
+    prestito_data_fine: costume.prestito_data_fine?.slice(0, 10) ?? '',
+    prestito_indeterminato: Boolean(costume.prestito_indeterminato),
+    prestito_note: costume.prestito_note ?? '',
   };
 }
 
@@ -105,7 +145,20 @@ function extractError(err: unknown): string {
   const data = err.response?.data;
   if (!data) return 'Errore durante il salvataggio';
   if (typeof data.detail === 'string') return data.detail;
-  for (const key of ['nome', 'categoria', 'taglie_stock', 'file', 'non_field_errors']) {
+  for (const key of [
+    'nome',
+    'categoria',
+    'taglie_stock',
+    'tags',
+    'stato_prestito',
+    'prestito_ente',
+    'prestito_data_inizio',
+    'prestito_data_fine',
+    'prestito_indeterminato',
+    'prestito_note',
+    'file',
+    'non_field_errors',
+  ]) {
     const value = data[key];
     if (Array.isArray(value) && value[0]) {
       return typeof value[0] === 'object' ? JSON.stringify(value[0]) : String(value[0]);
@@ -178,6 +231,7 @@ export default function CostumeFormDialog({
   onSubmit,
   onCostumeUpdated,
   categorie = null,
+  tagOptions = null,
 }: CostumeFormDialogProps) {
   const isEdit = Boolean(costume);
   const categoriaOptions =
@@ -188,6 +242,20 @@ export default function CostumeFormDialog({
           label: CATEGORIA_LABELS[key] ?? key,
         }));
   const defaultCategoria = categoriaOptions[0]?.value ?? 'presepe_vivente';
+
+  const knownTagOptions = useMemo<TagOption[]>(() => {
+    const fromMeta = (tagOptions ?? []).map((t) => ({ nome: t.nome }));
+    const fromCostume = (costume?.tags ?? []).map((t) => ({ nome: t.nome }));
+    const seen = new Set<string>();
+    const merged: TagOption[] = [];
+    for (const opt of [...fromMeta, ...fromCostume]) {
+      const key = opt.nome.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(opt);
+    }
+    return merged.sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
+  }, [tagOptions, costume]);
 
   const [form, setForm] = useState<FormState>(() => emptyForm(defaultCategoria));
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
@@ -304,11 +372,42 @@ export default function CostumeFormDialog({
       }
     }
 
+    for (const tagNome of form.tags) {
+      if (SIZE_TAG_NAMES.has(tagNome.trim().toLowerCase())) {
+        setError('Le taglie (S/M/L/XL) non sono tag: usa lo stock per taglia.');
+        return;
+      }
+    }
+
+    if (form.stato_prestito !== 'proprieta' && !form.prestito_ente.trim()) {
+      setError('Indica ente o persona per Affidato / Prestato');
+      return;
+    }
+
+    if (
+      form.prestito_data_inizio &&
+      form.prestito_data_fine &&
+      !form.prestito_indeterminato &&
+      form.prestito_data_fine < form.prestito_data_inizio
+    ) {
+      setError('La data fine deve essere ≥ data inizio');
+      return;
+    }
+
     const payload: CostumeWritePayload = {
       nome: form.nome.trim(),
       descrizione: form.descrizione.trim(),
       categoria: form.categoria,
       taglie_stock: stockToPayload(form.stock),
+      tags: form.tags,
+      stato_prestito: form.stato_prestito,
+      prestito_ente: form.prestito_ente.trim(),
+      prestito_data_inizio: form.prestito_data_inizio || null,
+      prestito_data_fine: form.prestito_indeterminato
+        ? null
+        : form.prestito_data_fine || null,
+      prestito_indeterminato: form.prestito_indeterminato,
+      prestito_note: form.prestito_note.trim(),
     };
 
     setLoading(true);
@@ -325,6 +424,9 @@ export default function CostumeFormDialog({
       setLoading(false);
     }
   };
+
+  const showPrestitoDetails = form.stato_prestito !== 'proprieta';
+  const selectedTagValues: TagOption[] = form.tags.map((nome) => ({ nome }));
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
@@ -371,6 +473,159 @@ export default function CostumeFormDialog({
             value={form.descrizione}
             onChange={(e) => setForm((p) => ({ ...p, descrizione: e.target.value }))}
           />
+
+          <Autocomplete<TagOption, true, false, true>
+            multiple
+            freeSolo
+            options={knownTagOptions}
+            value={selectedTagValues}
+            filterOptions={(options, params) => {
+              const filtered = filterTagOptions(options, params);
+              const input = params.inputValue.trim();
+              if (
+                input &&
+                !SIZE_TAG_NAMES.has(input.toLowerCase()) &&
+                !options.some((o) => o.nome.toLowerCase() === input.toLowerCase()) &&
+                !form.tags.some((t) => t.toLowerCase() === input.toLowerCase())
+              ) {
+                filtered.push({ inputValue: input, nome: `Crea «${input}»` });
+              }
+              return filtered;
+            }}
+            getOptionLabel={(option) => {
+              if (typeof option === 'string') return option;
+              return option.inputValue ? `Crea «${option.inputValue}»` : option.nome;
+            }}
+            isOptionEqualToValue={(a, b) => {
+              const an = typeof a === 'string' ? a : a.inputValue || a.nome;
+              const bn = typeof b === 'string' ? b : b.inputValue || b.nome;
+              return an.toLowerCase() === bn.toLowerCase();
+            }}
+            onChange={(_, newValue) => {
+              const names: string[] = [];
+              const seen = new Set<string>();
+              for (const item of newValue) {
+                let nome = '';
+                if (typeof item === 'string') nome = item.trim();
+                else if (item.inputValue) nome = item.inputValue.trim();
+                else nome = item.nome.trim();
+                if (!nome || SIZE_TAG_NAMES.has(nome.toLowerCase())) continue;
+                const key = nome.toLowerCase();
+                if (seen.has(key)) continue;
+                seen.add(key);
+                names.push(nome);
+              }
+              setForm((p) => ({ ...p, tags: names }));
+            }}
+            renderTags={(value, getTagProps) =>
+              value.map((option, index) => {
+                const { key, ...tagProps } = getTagProps({ index });
+                const label =
+                  typeof option === 'string' ? option : option.inputValue || option.nome;
+                return <Chip key={key} size="small" label={label} {...tagProps} />;
+              })
+            }
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                label="Tag"
+                placeholder="Cerca o crea…"
+                helperText="Puoi creare tag al volo. Non usare S/M/L/XL (sono taglie)."
+              />
+            )}
+          />
+
+          <Box>
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>
+              Provenienza / prestito
+            </Typography>
+            <TextField
+              select
+              label="Stato"
+              fullWidth
+              value={form.stato_prestito}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  stato_prestito: e.target.value as StatoPrestito,
+                  ...(e.target.value === 'proprieta'
+                    ? {
+                        prestito_ente: '',
+                        prestito_data_inizio: '',
+                        prestito_data_fine: '',
+                        prestito_indeterminato: false,
+                        prestito_note: '',
+                      }
+                    : {}),
+                }))
+              }
+              sx={{ mb: showPrestitoDetails ? 2 : 0 }}
+            >
+              {STATO_PRESTITO_OPTIONS.map((stato) => (
+                <MenuItem key={stato} value={stato}>
+                  {STATO_PRESTITO_LABELS[stato]}
+                </MenuItem>
+              ))}
+            </TextField>
+
+            {showPrestitoDetails && (
+              <Stack spacing={2}>
+                <TextField
+                  label="Ente / persona"
+                  fullWidth
+                  required
+                  value={form.prestito_ente}
+                  onChange={(e) => setForm((p) => ({ ...p, prestito_ente: e.target.value }))}
+                />
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+                  <TextField
+                    label="Data inizio"
+                    type="date"
+                    fullWidth
+                    value={form.prestito_data_inizio}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, prestito_data_inizio: e.target.value }))
+                    }
+                    slotProps={{ inputLabel: { shrink: true } }}
+                  />
+                  <TextField
+                    label="Data fine"
+                    type="date"
+                    fullWidth
+                    disabled={form.prestito_indeterminato}
+                    value={form.prestito_indeterminato ? '' : form.prestito_data_fine}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, prestito_data_fine: e.target.value }))
+                    }
+                    slotProps={{ inputLabel: { shrink: true } }}
+                  />
+                </Stack>
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      checked={form.prestito_indeterminato}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          prestito_indeterminato: e.target.checked,
+                          prestito_data_fine: e.target.checked ? '' : p.prestito_data_fine,
+                        }))
+                      }
+                    />
+                  }
+                  label="A tempo indeterminato"
+                />
+                <TextField
+                  label="Note prestito"
+                  fullWidth
+                  multiline
+                  minRows={2}
+                  value={form.prestito_note}
+                  onChange={(e) => setForm((p) => ({ ...p, prestito_note: e.target.value }))}
+                />
+              </Stack>
+            )}
+          </Box>
 
           <Box>
             <Typography variant="subtitle2" sx={{ mb: 1 }}>

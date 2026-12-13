@@ -3,6 +3,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   CircularProgress,
   Container,
   FormControl,
@@ -30,7 +31,7 @@ import {
   fetchLista,
   updateLista,
 } from '../services/liste';
-import type { Costume, CostumeTaglia, Lista, VoceLista } from '../types';
+import type { Costume, CostumeTaglia, Lista, TagBrief, VoceLista } from '../types';
 import { formatDateIt, formatListaPeriodo } from '../utils/listaShare';
 
 type DraftVoce = Omit<VoceLista, 'id'> & { key: string; id?: number };
@@ -43,6 +44,7 @@ function toDraftVoci(voci: VoceLista[]): DraftVoce[] {
     costume_codice: v.costume_codice,
     costume_nome: v.costume_nome,
     costume_has_immagine: v.costume_has_immagine,
+    costume_tags: v.costume_tags ?? [],
     taglia: v.taglia || '',
     personaggio: v.personaggio || '',
     ordine: v.ordine ?? index,
@@ -214,6 +216,7 @@ export default function ListaEditor() {
           costume_codice: costume.codice,
           costume_nome: costume.nome,
           costume_has_immagine: costume.has_immagine,
+          costume_tags: costume.tags ?? [],
           taglia: '',
           personaggio: '',
           ordine: prev.length,
@@ -442,7 +445,7 @@ export default function ListaEditor() {
             Aggiungi costume
           </Typography>
           <TextField
-            label="Cerca per nome o descrizione"
+            label="Cerca per nome, descrizione o tag"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             fullWidth
@@ -457,6 +460,7 @@ export default function ListaEditor() {
             <Stack spacing={1} sx={{ mt: 1.5 }}>
               {searchResults.map((c) => {
                 const already = voci.some((v) => v.costume === c.id);
+                const tags = c.tags ?? [];
                 return (
                   <Box
                     key={c.id}
@@ -479,6 +483,13 @@ export default function ListaEditor() {
                       <Typography variant="body2" fontWeight={600} noWrap>
                         {c.codice} · {c.nome}
                       </Typography>
+                      {tags.length > 0 && (
+                        <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', mt: 0.5 }}>
+                          {tags.map((tag: TagBrief) => (
+                            <Chip key={tag.id} size="small" label={tag.nome} variant="outlined" />
+                          ))}
+                        </Stack>
+                      )}
                     </Box>
                     <Button
                       size="small"
@@ -529,6 +540,18 @@ export default function ListaEditor() {
                   <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                     {voce.costume_nome}
                   </Typography>
+                  {(voce.costume_tags?.length ?? 0) > 0 && (
+                    <Stack
+                      direction="row"
+                      spacing={0.5}
+                      useFlexGap
+                      sx={{ flexWrap: 'wrap', mb: 1 }}
+                    >
+                      {voce.costume_tags!.map((tag) => (
+                        <Chip key={tag.id} size="small" label={tag.nome} variant="outlined" />
+                      ))}
+                    </Stack>
+                  )}
                   <Stack
                     direction={{ xs: 'column', sm: 'row' }}
                     spacing={1.5}

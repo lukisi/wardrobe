@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Sum
+from django.db.models.functions import Lower
 from django.utils.text import slugify
 
 
@@ -42,6 +43,48 @@ class Categoria(models.Model):
             self.slug = self.slug_from_nome(nome)
 
 
+class Tag(models.Model):
+    """Etichetta libera per costumi (non confondere con le taglie S/M/L/XL)."""
+
+    NOME_MAX_LENGTH = 64
+    NOMI_RISERVATI_TAGLIA = frozenset({'s', 'm', 'l', 'xl'})
+
+    nome = models.CharField(max_length=NOME_MAX_LENGTH)
+    creata_il = models.DateTimeField(auto_now_add=True)
+    aggiornata_il = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Tag'
+        verbose_name_plural = 'Tag'
+        ordering = ['nome']
+        constraints = [
+            models.UniqueConstraint(
+                Lower('nome'),
+                name='uniq_tag_nome_ci',
+            ),
+        ]
+
+    def __str__(self):
+        return self.nome
+
+    def clean(self):
+        nome = (self.nome or '').strip()
+        if not nome:
+            raise ValidationError({'nome': 'Il nome del tag è obbligatorio'})
+        if nome.casefold() in self.NOMI_RISERVATI_TAGLIA:
+            raise ValidationError({
+                'nome': 'Le taglie (S/M/L/XL) non sono tag: usa lo stock per taglia.',
+            })
+        self.nome = nome
+
+    @classmethod
+    def find_by_nome(cls, nome: str):
+        cleaned = (nome or '').strip()
+        if not cleaned:
+            return None
+        return cls.objects.filter(nome__iexact=cleaned).first()
+
+
 class Inventario(models.Model):
     # Valori storici (pre-Categoria dinamica); tenuti per seed/migrazioni/test.
     class Categoria(models.TextChoices):
@@ -49,6 +92,11 @@ class Inventario(models.Model):
         PROFETI = 'profeti', 'Profeti'
         SANTI = 'santi', 'Santi'
         APOSTOLI = 'apostoli', 'Apostoli'
+
+    class StatoPrestito(models.TextChoices):
+        PROPRIETA = 'proprieta', 'Di proprietà'
+        AFFIDATO = 'affidato', 'Affidato a noi'
+        PRESTATO = 'prestato', 'Prestato ad altri'
 
     TAGLIE_AMMESSE = ('S', 'M', 'L', 'XL')
     IMMAGINE_CONTENT_TYPES = ('image/jpeg', 'image/png', 'image/webp')
@@ -73,6 +121,35 @@ class Inventario(models.Model):
         db_index=True,
         help_text='Slug della categoria (tabella Categoria)',
     )
+    stato_prestito = models.CharField(
+        max_length=16,
+        choices=StatoPrestito.choices,
+        default=StatoPrestito.PROPRIETA,
+        db_index=True,
+        help_text='Provenienza / prestito corrente',
+    )
+    prestito_ente = models.CharField(
+        max_length=200,
+        blank=True,
+        default='',
+        help_text='Ente o persona (affidante o affidatario)',
+    )
+    prestito_data_inizio = models.DateField(null=True, blank=True)
+    prestito_data_fine = models.DateField(
+        null=True,
+        blank=True,
+        help_text='Vuoto se a tempo indeterminato',
+    )
+    prestito_indeterminato = models.BooleanField(
+        default=False,
+        help_text='True = a tempo indeterminato (senza data fine)',
+    )
+    prestito_note = models.TextField(blank=True, default='')
+    tags = models.ManyToManyField(
+        Tag,
+        blank=True,
+        related_name='costumi',
+    )
 
     class Meta:
         verbose_name = 'Costume'
@@ -80,6 +157,7 @@ class Inventario(models.Model):
         ordering = ['codice']
         indexes = [
             models.Index(fields=['nome']),
+            models.Index(fields=['stato_prestito']),
         ]
         permissions = [
             (
@@ -117,6 +195,49 @@ class Inventario(models.Model):
     def clean(self):
         if len(self.codice) != 5:
             raise ValidationError({'codice': 'Il codice deve essere esattamente di 5 caratteri'})
+        self._validate_prestito_fields()
+
+    def _validate_prestito_fields(self):
+        errors = {}
+        stato = self.stato_prestito or self.StatoPrestito.PROPRIETA
+        ente = (self.prestito_ente or '').strip()
+        self.prestito_ente = ente
+        self.prestito_note = (self.prestito_note or '').strip()
+
+        if stato == self.StatoPrestito.PROPRIETA:
+            # Di proprietà: campi prestito opzionali / tipicamente vuoti.
+            if self.prestito_indeterminato and self.prestito_data_fine:
+                errors['prestito_data_fine'] = (
+                    'Con «a tempo indeterminato» non impostare la data fine'
+                )
+        else:
+            if not ente:
+                errors['prestito_ente'] = 'Indica ente o persona'
+            if self.prestito_indeterminato:
+                if self.prestito_data_fine:
+                    errors['prestito_data_fine'] = (
+                        'Con «a tempo indeterminato» non impostare la data fine'
+                    )
+                self.prestito_data_fine = None
+            elif (
+                self.prestito_data_inizio
+                and self.prestito_data_fine
+                and self.prestito_data_inizio > self.prestito_data_fine
+            ):
+                errors['prestito_data_fine'] = 'La data fine deve essere ≥ data inizio'
+
+        if errors:
+            raise ValidationError(errors)
+
+    def snapshot_prestito(self) -> dict:
+        return {
+            'stato': self.stato_prestito,
+            'ente': (self.prestito_ente or '').strip(),
+            'data_inizio': self.prestito_data_inizio,
+            'data_fine': self.prestito_data_fine,
+            'indeterminato': bool(self.prestito_indeterminato),
+            'note': (self.prestito_note or '').strip(),
+        }
 
 
 class FotoCostume(models.Model):
@@ -158,6 +279,42 @@ class FotoCostume(models.Model):
     def is_principale(self) -> bool:
         return self.ordine == 0
 
+
+
+class MovimentoPrestito(models.Model):
+    """Storico cambiamenti di provenienza / prestito su un costume."""
+
+    costume = models.ForeignKey(
+        Inventario,
+        on_delete=models.CASCADE,
+        related_name='movimenti_prestito',
+    )
+    stato = models.CharField(
+        max_length=16,
+        choices=Inventario.StatoPrestito.choices,
+    )
+    ente = models.CharField(max_length=200, blank=True, default='')
+    data_inizio = models.DateField(null=True, blank=True)
+    data_fine = models.DateField(null=True, blank=True)
+    indeterminato = models.BooleanField(default=False)
+    note = models.TextField(blank=True, default='')
+    registrato_da = models.ForeignKey(
+        'auth.User',
+        on_delete=models.PROTECT,
+        related_name='movimenti_prestito_registrati',
+    )
+    registrato_il = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Movimento prestito'
+        verbose_name_plural = 'Movimenti prestito'
+        ordering = ['-registrato_il', '-id']
+        indexes = [
+            models.Index(fields=['costume', '-registrato_il']),
+        ]
+
+    def __str__(self):
+        return f'{self.costume.codice} {self.stato} ({self.registrato_il:%Y-%m-%d})'
 
 
 class InventarioTaglia(models.Model):

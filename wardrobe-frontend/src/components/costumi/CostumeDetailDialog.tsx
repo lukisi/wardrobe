@@ -14,11 +14,13 @@ import CloseIcon from '@mui/icons-material/Close';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EventAvailableIcon from '@mui/icons-material/EventAvailable';
-import type { Costume } from '../../types';
+import type { Costume, MovimentoPrestito } from '../../types';
 import {
   categoriaLabel,
   formatTaglieStock,
   hasStockInMagazzino,
+  prestitoBadgeLabel,
+  statoPrestitoLabel,
 } from '../../constants/costumi';
 import CostumeFotoCarousel from './CostumeFotoCarousel';
 
@@ -32,6 +34,59 @@ interface CostumeDetailDialogProps {
   deleting?: boolean;
   canManage?: boolean;
   categoriaLabels?: Record<string, string> | null;
+}
+
+function formatDateIt(value: string | null | undefined): string {
+  if (!value) return '—';
+  const datePart = value.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+  if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+  return value;
+}
+
+function formatPeriodo(
+  inizio: string | null | undefined,
+  fine: string | null | undefined,
+  indeterminato: boolean,
+): string {
+  const start = inizio ? formatDateIt(inizio) : null;
+  if (indeterminato) {
+    return start && start !== '—' ? `dal ${start} · a tempo indeterminato` : 'A tempo indeterminato';
+  }
+  const end = fine ? formatDateIt(fine) : null;
+  if (start && end && start !== '—' && end !== '—') return `${start} – ${end}`;
+  if (start && start !== '—') return `dal ${start}`;
+  if (end && end !== '—') return `fino al ${end}`;
+  return '—';
+}
+
+function MovimentoRow({ row }: { row: MovimentoPrestito }) {
+  return (
+    <Box
+      sx={{
+        borderBottom: 1,
+        borderColor: 'divider',
+        py: 1,
+        '&:last-of-type': { borderBottom: 0 },
+      }}
+    >
+      <Typography variant="body2" fontWeight={600}>
+        {row.stato_label || statoPrestitoLabel(row.stato)}
+        {row.ente ? ` · ${row.ente}` : ''}
+      </Typography>
+      <Typography variant="caption" color="text.secondary" display="block">
+        {formatPeriodo(row.data_inizio, row.data_fine, row.indeterminato)}
+      </Typography>
+      {row.note?.trim() && (
+        <Typography variant="caption" display="block" sx={{ mt: 0.25 }}>
+          {row.note.trim()}
+        </Typography>
+      )}
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
+        Registrato da {row.registrato_da_username} il {formatDateIt(row.registrato_il)}
+      </Typography>
+    </Box>
+  );
 }
 
 export default function CostumeDetailDialog({
@@ -49,6 +104,9 @@ export default function CostumeDetailDialog({
 
   const taglieLabel = formatTaglieStock(costume.taglie_stock);
   const foto = costume.foto ?? [];
+  const tags = costume.tags ?? [];
+  const prestitoBadge = prestitoBadgeLabel(costume.stato_prestito);
+  const movimenti = costume.movimenti_prestito ?? [];
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
@@ -88,7 +146,7 @@ export default function CostumeDetailDialog({
             )}
           </Box>
 
-          <Box sx={{ flex: 1 }}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               Codice {costume.codice}
             </Typography>
@@ -99,13 +157,23 @@ export default function CostumeDetailDialog({
                 color="primary"
                 variant="outlined"
               />
+              {prestitoBadge && (
+                <Chip
+                  size="small"
+                  label={prestitoBadge}
+                  color={costume.stato_prestito === 'prestato' ? 'warning' : 'secondary'}
+                />
+              )}
+              {tags.map((tag) => (
+                <Chip key={tag.id} size="small" label={tag.nome} variant="outlined" />
+              ))}
             </Stack>
 
             <Typography variant="body1" sx={{ mb: 2, whiteSpace: 'pre-wrap' }}>
               {costume.descrizione?.trim() || 'Nessuna descrizione.'}
             </Typography>
 
-            <Typography variant="body2">
+            <Typography variant="body2" sx={{ mb: 2 }}>
               <strong>Taglie in magazzino:</strong>{' '}
               {taglieLabel ? (
                 taglieLabel
@@ -115,6 +183,50 @@ export default function CostumeDetailDialog({
                 </Box>
               )}
             </Typography>
+
+            <Box sx={{ mb: 2 }}>
+              <Typography variant="subtitle2" sx={{ mb: 0.75 }}>
+                Provenienza / prestito
+              </Typography>
+              <Typography variant="body2">
+                {costume.stato_prestito_label || statoPrestitoLabel(costume.stato_prestito)}
+              </Typography>
+              {costume.stato_prestito !== 'proprieta' && (
+                <>
+                  {costume.prestito_ente?.trim() && (
+                    <Typography variant="body2" sx={{ mt: 0.5 }}>
+                      Ente / persona: {costume.prestito_ente.trim()}
+                    </Typography>
+                  )}
+                  <Typography variant="body2" sx={{ mt: 0.5 }}>
+                    Periodo:{' '}
+                    {formatPeriodo(
+                      costume.prestito_data_inizio,
+                      costume.prestito_data_fine,
+                      costume.prestito_indeterminato,
+                    )}
+                  </Typography>
+                  {costume.prestito_note?.trim() && (
+                    <Typography variant="body2" sx={{ mt: 0.5, whiteSpace: 'pre-wrap' }}>
+                      Note: {costume.prestito_note.trim()}
+                    </Typography>
+                  )}
+                </>
+              )}
+            </Box>
+
+            {movimenti.length > 0 && (
+              <Box>
+                <Typography variant="subtitle2" sx={{ mb: 0.75 }}>
+                  Storico movimenti
+                </Typography>
+                <Stack>
+                  {movimenti.map((row) => (
+                    <MovimentoRow key={row.id} row={row} />
+                  ))}
+                </Stack>
+              </Box>
+            )}
           </Box>
         </Stack>
       </DialogContent>

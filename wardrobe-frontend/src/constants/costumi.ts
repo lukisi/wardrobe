@@ -1,4 +1,4 @@
-import type { CostumeCategoria, CostumeTaglia } from '../types';
+import type { CostumeCategoria, CostumeTaglia, StatoPrestito } from '../types';
 
 /** Fallback etichette storiche se meta/API non ancora caricate. */
 export const CATEGORIA_LABELS: Record<string, string> = {
@@ -13,7 +13,33 @@ export const CATEGORIA_OPTIONS = Object.keys(CATEGORIA_LABELS) as CostumeCategor
 
 export const TAGLIE_OPTIONS: CostumeTaglia[] = ['S', 'M', 'L', 'XL'];
 
+export const STATO_PRESTITO_LABELS: Record<StatoPrestito, string> = {
+  proprieta: 'Di proprietà',
+  affidato: 'Affidato a noi',
+  prestato: 'Prestato ad altri',
+};
+
+export const STATO_PRESTITO_OPTIONS: StatoPrestito[] = [
+  'proprieta',
+  'affidato',
+  'prestato',
+];
+
 export const PAGE_SIZE = 12;
+
+export function statoPrestitoLabel(stato: StatoPrestito | string | undefined): string {
+  if (!stato) return STATO_PRESTITO_LABELS.proprieta;
+  return STATO_PRESTITO_LABELS[stato as StatoPrestito] ?? stato;
+}
+
+/** Badge breve per card: Affidato / In prestito (null se di proprietà). */
+export function prestitoBadgeLabel(
+  stato: StatoPrestito | string | undefined,
+): string | null {
+  if (stato === 'affidato') return 'Affidato';
+  if (stato === 'prestato') return 'In prestito';
+  return null;
+}
 
 export function categoriaLabel(
   slug: string,

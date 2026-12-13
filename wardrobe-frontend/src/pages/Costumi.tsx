@@ -147,6 +147,8 @@ export default function Costumi() {
         q: debouncedQ,
         categoria: filters.categoria,
         taglia: filters.taglia,
+        prestito: filters.prestito || undefined,
+        tag: filters.tag || undefined,
         dal: periodFilterReady(filters) ? filters.dal : undefined,
         al: periodFilterReady(filters) ? filters.al : undefined,
         page,
@@ -168,6 +170,8 @@ export default function Costumi() {
     debouncedQ,
     filters.categoria,
     filters.taglia,
+    filters.prestito,
+    filters.tag,
     filters.mode,
     filters.dal,
     filters.al,
@@ -404,6 +408,7 @@ export default function Costumi() {
         open={formOpen}
         costume={editing}
         categorie={meta?.categorie ?? null}
+        tagOptions={meta?.tags ?? null}
         onClose={() => {
           setFormOpen(false);
           setEditing(null);
@@ -413,6 +418,7 @@ export default function Costumi() {
           setEditing(c);
           setSelected((prev) => (prev && prev.id === c.id ? c : prev));
           void loadList();
+          void loadMeta();
         }}
       />
 

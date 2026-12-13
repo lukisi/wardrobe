@@ -5,7 +5,17 @@ from django.contrib.auth.models import User
 from django.utils.html import format_html
 
 from .immagine import ImagePrepareError, prepare_costume_image
-from .models import Categoria, FotoCostume, Inventario, InventarioTaglia, Lista, Prenotazione, VoceLista
+from .models import (
+    Categoria,
+    FotoCostume,
+    Inventario,
+    InventarioTaglia,
+    Lista,
+    MovimentoPrestito,
+    Prenotazione,
+    Tag,
+    VoceLista,
+)
 from .permissions import GESTORI_COSTUMI_GROUP
 
 
@@ -59,10 +69,41 @@ class CategoriaAdmin(admin.ModelAdmin):
     prepopulated_fields = {'slug': ('nome',)}
 
 
+@admin.register(Tag)
+class TagAdmin(admin.ModelAdmin):
+    list_display = ('nome', 'costumi_count', 'creata_il', 'aggiornata_il')
+    search_fields = ('nome',)
+    ordering = ('nome',)
+
+    @admin.display(description='Costumi')
+    def costumi_count(self, obj: Tag) -> int:
+        return obj.costumi.count()
+
+
 class InventarioTagliaInline(admin.TabularInline):
     model = InventarioTaglia
     extra = 1
     min_num = 0
+
+
+class MovimentoPrestitoInline(admin.TabularInline):
+    model = MovimentoPrestito
+    extra = 0
+    can_delete = False
+    readonly_fields = (
+        'stato',
+        'ente',
+        'data_inizio',
+        'data_fine',
+        'indeterminato',
+        'note',
+        'registrato_da',
+        'registrato_il',
+    )
+    ordering = ('-registrato_il', '-id')
+
+    def has_add_permission(self, request, obj=None):
+        return False
 
 
 class FotoCostumeInlineForm(forms.ModelForm):
@@ -118,24 +159,38 @@ class FotoCostumeInline(admin.TabularInline):
 
 @admin.register(Inventario)
 class InventarioAdmin(admin.ModelAdmin):
-    inlines = [InventarioTagliaInline, FotoCostumeInline]
+    inlines = [InventarioTagliaInline, FotoCostumeInline, MovimentoPrestitoInline]
     list_display = (
         'codice',
         'nome',
         'categoria',
+        'stato_prestito',
+        'prestito_ente',
         'stock_display',
         'disponibile_display',
         'foto_count_display',
+        'tags_display',
     )
-    list_filter = ('categoria',)
-    search_fields = ('codice', 'nome', 'descrizione')
+    list_filter = ('categoria', 'stato_prestito', 'tags')
+    search_fields = ('codice', 'nome', 'descrizione', 'prestito_ente', 'tags__nome')
     ordering = ('codice',)
+    filter_horizontal = ('tags',)
     fieldsets = (
         ('Identità', {
             'fields': ('codice', 'nome', 'descrizione'),
         }),
         ('Classificazione', {
-            'fields': ('categoria',),
+            'fields': ('categoria', 'tags'),
+        }),
+        ('Provenienza / prestito', {
+            'fields': (
+                'stato_prestito',
+                'prestito_ente',
+                'prestito_data_inizio',
+                'prestito_data_fine',
+                'prestito_indeterminato',
+                'prestito_note',
+            ),
         }),
     )
 
@@ -153,6 +208,37 @@ class InventarioAdmin(admin.ModelAdmin):
     @admin.display(description='Foto')
     def foto_count_display(self, obj: Inventario) -> int:
         return obj.foto.count()
+
+    @admin.display(description='Tag')
+    def tags_display(self, obj: Inventario) -> str:
+        names = list(obj.tags.values_list('nome', flat=True))
+        return ', '.join(names) if names else '—'
+
+
+@admin.register(MovimentoPrestito)
+class MovimentoPrestitoAdmin(admin.ModelAdmin):
+    list_display = (
+        'id',
+        'costume',
+        'stato',
+        'ente',
+        'data_inizio',
+        'data_fine',
+        'indeterminato',
+        'registrato_da',
+        'registrato_il',
+    )
+    list_filter = ('stato', 'indeterminato', 'registrato_il')
+    search_fields = (
+        'costume__codice',
+        'costume__nome',
+        'ente',
+        'note',
+        'registrato_da__username',
+    )
+    ordering = ('-registrato_il', '-id')
+    autocomplete_fields = ('costume', 'registrato_da')
+    readonly_fields = ('registrato_il',)
 
 
 @admin.register(FotoCostume)
