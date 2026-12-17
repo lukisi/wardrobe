@@ -1,4 +1,4 @@
-import api from './api';
+import { rawApi } from './http';
 
 export type HealthResponse = {
   status: string;
@@ -8,6 +8,6 @@ export type HealthResponse = {
 
 /** Public liveness probe (PR #15). Uses the same API base URL as the rest of the app. */
 export async function checkHealth(timeoutMs = 8000): Promise<HealthResponse> {
-  const { data } = await api.get<HealthResponse>('/api/health/', { timeout: timeoutMs });
+  const { data } = await rawApi.get<HealthResponse>('/api/health/', { timeout: timeoutMs });
   return data;
 }

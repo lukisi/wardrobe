@@ -33,6 +33,7 @@ import CostumeFormDialog, {
 import AggiungiAListaDialog from '../components/liste/AggiungiAListaDialog';
 import { PAGE_SIZE } from '../constants/costumi';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useReloadOnPageRestore } from '../hooks/useReloadOnPageRestore';
 import { useAuth } from '../hooks/UseAuth';
 import {
   createCostume,
@@ -44,6 +45,7 @@ import {
   uploadCostumeFoto,
 } from '../services/costumi';
 import type { Costume, CostumiMeta } from '../types';
+import { isServerUnavailableError } from '../services/serverWake';
 import {
   hasCatalogFiltersInUrl,
   loadCatalogFiltersPreference,
@@ -160,6 +162,8 @@ export default function Costumi() {
       console.error('Errore fetch costumi', err);
       if (isAxiosError(err) && err.response?.status === 401) {
         setError('Sessione scaduta. Effettua nuovamente il login.');
+      } else if (isServerUnavailableError(err)) {
+        setError('Il server non risponde. Riprova tra qualche istante.');
       } else {
         setError('Errore nel caricamento dei costumi');
       }
@@ -185,6 +189,11 @@ export default function Costumi() {
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  useReloadOnPageRestore(() => {
+    void loadMeta();
+    void loadList();
+  });
 
   const pageCount = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
@@ -281,7 +290,16 @@ export default function Costumi() {
       </Stack>
 
       {error && (
-        <Alert severity="error" sx={{ mb: 3 }} onClose={() => setError(null)}>
+        <Alert
+          severity="error"
+          sx={{ mb: 3 }}
+          onClose={() => setError(null)}
+          action={
+            <Button color="inherit" size="small" onClick={() => { void loadList(); void loadMeta(); }}>
+              Riprova
+            </Button>
+          }
+        >
           {error}
         </Alert>
       )}
@@ -313,7 +331,7 @@ export default function Costumi() {
             <Box sx={{ display: 'flex', justifyContent: 'center', mt: 6 }}>
               <CircularProgress />
             </Box>
-          ) : items.length === 0 ? (
+          ) : error ? null : items.length === 0 ? (
             <Alert severity="info">
               {filters.mode === 'periodo' && !periodFilterReady(filters)
                 ? 'Imposta Dal e Al per vedere i costumi disponibili nel periodo.'

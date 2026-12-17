@@ -1,4 +1,5 @@
 from django.urls import path
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from .views import (
     HealthView,
@@ -37,6 +38,7 @@ app_name = 'wardrobe'
 urlpatterns = [
     path('health/', HealthView.as_view(), name='health'),
     path('login/', LoginView.as_view(), name='login'),
+    path('token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
     path('me/', MeView.as_view(), name='me'),
     path('me/cambia-password/', CambiaPasswordView.as_view(), name='me-cambia-password'),
 

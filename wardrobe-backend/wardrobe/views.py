@@ -194,7 +194,7 @@ class HealthView(APIView):
 class LoginView(APIView):
     """
     POST /api/login/
-    Riceve {"username": "...", "password": "..."} → restituisce access token (10 min)
+    Riceve {"username": "...", "password": "..."} → access token (10 min) e refresh (30 giorni).
     """
     permission_classes = [permissions.AllowAny]
 
@@ -218,6 +218,7 @@ class LoginView(APIView):
         refresh = RefreshToken.for_user(user)
         return Response({
             'access': str(refresh.access_token),
+            'refresh': str(refresh),
         })
 
 

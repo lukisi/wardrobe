@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Box } from '@mui/material';
 import Navbar from './components/layout/Navbar';
+import ServerWakeBanner from './components/layout/ServerWakeBanner';
 import ProtectedRoute from './components/ProtectedRoute';
 import Login from './pages/Login';
 import Home from './pages/Home';
@@ -17,6 +18,7 @@ function App() {
     <BrowserRouter>
       <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
         <Navbar />
+        <ServerWakeBanner />
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route

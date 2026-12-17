@@ -9,7 +9,7 @@ from django.test import TestCase
 from django.urls import reverse
 from PIL import Image
 from rest_framework.test import APIClient
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from .immagine import (
     IMMAGINE_MAX_EDGE,
@@ -98,6 +98,61 @@ class HealthEndpointTests(TestCase):
             response = self.client.get(reverse('wardrobe:health'))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json().get('commit'), 'abc123def')
+
+
+class SessionRefreshTests(TestCase):
+    """Il telefono riapre l'app a backend freddo: l'access token è già scaduto."""
+
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(username='fra', password='secret-pass-9')
+        self.client = APIClient()
+
+    def test_login_returns_refresh_and_short_lived_access(self):
+        response = self.client.post(
+            reverse('wardrobe:login'),
+            {'username': 'fra', 'password': 'secret-pass-9'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        access = AccessToken(response.data['access'])
+        refresh = RefreshToken(response.data['refresh'])
+        self.assertEqual(access['exp'] - access['iat'], 10 * 60)
+        self.assertEqual(refresh['exp'] - refresh['iat'], 30 * 24 * 60 * 60)
+
+    def test_refresh_issues_an_access_token_accepted_by_me(self):
+        login = self.client.post(
+            reverse('wardrobe:login'),
+            {'username': 'fra', 'password': 'secret-pass-9'},
+            format='json',
+        )
+        response = self.client.post(
+            reverse('wardrobe:token-refresh'),
+            {'refresh': login.data['refresh']},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        me = self.client.get(reverse('wardrobe:me'))
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.data['username'], 'fra')
+
+    def test_refresh_rejects_invalid_token(self):
+        response = self.client.post(
+            reverse('wardrobe:token-refresh'),
+            {'refresh': 'not-a-token'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_login_rejects_wrong_password(self):
+        response = self.client.post(
+            reverse('wardrobe:login'),
+            {'username': 'fra', 'password': 'wrong'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn('access', response.data)
 
 
 class PrepareCostumeImageTests(TestCase):

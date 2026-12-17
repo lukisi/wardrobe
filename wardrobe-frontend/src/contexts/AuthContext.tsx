@@ -1,9 +1,10 @@
 import { createContext, useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import api from '../services/api';
+import api, { removeStoredSession } from '../services/api';
 import { fetchMe, meToAuthUser } from '../services/auth';
+import { ensureServerAwake } from '../services/serverWake';
 import type { AuthUser, LoginResponse } from '../types';
-import { AUTH_LOGOUT_EVENT, AUTH_TOKEN_KEY, AUTH_USER_KEY } from '../constants/auth';
+import { AUTH_LOGOUT_EVENT, AUTH_REFRESH_KEY, AUTH_TOKEN_KEY, AUTH_USER_KEY } from '../constants/auth';
 
 interface AuthState {
   isAuthenticated: boolean;
@@ -43,8 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    persistUser(null);
+    removeStoredSession();
   }, []);
 
   const applyMe = useCallback(async () => {
@@ -60,6 +60,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setToken(newToken);
     localStorage.setItem(AUTH_TOKEN_KEY, newToken);
+    if (response.data.refresh) {
+      localStorage.setItem(AUTH_REFRESH_KEY, response.data.refresh);
+    }
 
     // Placeholder until /api/me resolves (keeps username visible immediately).
     const provisional: AuthUser = {
@@ -93,6 +96,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!token) return;
+    // Parte subito: se Render dorme, il banner di avvio compare senza aspettare il timeout da 10s.
+    void ensureServerAwake().catch(() => {
+      // Le pagine che caricano i dati mostrano l'errore se il backend non si sveglia.
+    });
     void applyMe().catch((err: unknown) => {
       console.error('Errore refresh /api/me', err);
     });

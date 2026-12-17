@@ -27,6 +27,7 @@ import KeyOutlinedIcon from '@mui/icons-material/KeyOutlined';
 import { isAxiosError } from 'axios';
 import { Navigate } from 'react-router-dom';
 import { RUOLO_FALLBACK_LEGENDA, RUOLO_OPTIONS } from '../constants/ruoli';
+import { useReloadOnPageRestore } from '../hooks/useReloadOnPageRestore';
 import { useAuth } from '../hooks/UseAuth';
 import {
   createUtente,
@@ -113,6 +114,10 @@ export default function Utenti() {
     if (!canManageUsers) return;
     void load();
   }, [canManageUsers, load]);
+
+  useReloadOnPageRestore(() => {
+    if (canManageUsers) void load();
+  });
 
   const legendByRole = useMemo(() => {
     const map = { ...RUOLO_FALLBACK_LEGENDA } as Record<UserRole, string>;
