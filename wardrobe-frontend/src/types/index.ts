@@ -210,6 +210,7 @@ export type InventarioCreatePayload = CostumeWritePayload;
 
 export interface LoginResponse {
   access: string;
+  refresh?: string;
 }
 
 export type PrenotazioneStato = 'attiva' | 'annullata';

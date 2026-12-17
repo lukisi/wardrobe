@@ -25,6 +25,7 @@ import { isAxiosError } from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import PrenotazioneFormDialog from '../components/prenotazioni/PrenotazioneFormDialog';
 import { TAGLIE_OPTIONS } from '../constants/costumi';
+import { useReloadOnPageRestore } from '../hooks/useReloadOnPageRestore';
 import { useAuth } from '../hooks/UseAuth';
 import { annullaPrenotazione, fetchPrenotazioni } from '../services/prenotazioni';
 import type { CostumeTaglia, Prenotazione, PrenotazioneStato } from '../types';
@@ -93,6 +94,10 @@ export default function Prenotazioni() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useReloadOnPageRestore(() => {
+    void load();
+  });
 
   const handleAnnulla = async (p: Prenotazione) => {
     if (p.stato !== 'attiva') return;
@@ -220,7 +225,7 @@ export default function Prenotazioni() {
         <Box sx={{ display: 'grid', placeItems: 'center', py: 8 }}>
           <CircularProgress />
         </Box>
-      ) : items.length === 0 ? (
+      ) : error ? null : items.length === 0 ? (
         <Typography color="text.secondary" sx={{ py: 4 }}>
           Nessuna prenotazione trovata.
         </Typography>

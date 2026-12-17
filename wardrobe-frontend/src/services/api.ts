@@ -1,13 +1,28 @@
-import axios, { type AxiosInstance, type InternalAxiosRequestConfig, type AxiosResponse } from 'axios';
-import { AUTH_LOGOUT_EVENT, AUTH_TOKEN_KEY, AUTH_USER_KEY } from '../constants/auth';
+import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
+import { AUTH_LOGOUT_EVENT, AUTH_REFRESH_KEY, AUTH_TOKEN_KEY, AUTH_USER_KEY } from '../constants/auth';
+import { API_BASE_URL } from './http';
+import { recoverFailedRequest } from './recoverRequest';
+import { ensureServerAwake } from './serverWake';
+import { refreshAccessToken } from './tokenRefresh';
 
 const api: AxiosInstance = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000',
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
   timeout: 10000,
 });
+
+export function removeStoredSession() {
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_REFRESH_KEY);
+  localStorage.removeItem(AUTH_USER_KEY);
+}
+
+export function clearStoredSession() {
+  removeStoredSession();
+  window.dispatchEvent(new Event(AUTH_LOGOUT_EVENT));
+}
 
 api.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
@@ -27,20 +42,23 @@ api.interceptors.request.use(
 
     return config;
   },
-  (error) => Promise.reject(error)
+  (error) => Promise.reject(error),
 );
 
 api.interceptors.response.use(
-  (response: AxiosResponse) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      console.warn('401 Unauthorized - token scaduto o non valido');
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      localStorage.removeItem(AUTH_USER_KEY);
-      window.dispatchEvent(new Event(AUTH_LOGOUT_EVENT));
+  (response) => response,
+  async (error: unknown) => {
+    try {
+      const config = await recoverFailedRequest(error, {
+        refreshAccess: refreshAccessToken,
+        ensureServerAwake,
+        forceLogout: clearStoredSession,
+      });
+      return api(config);
+    } catch (err) {
+      return Promise.reject(err);
     }
-    return Promise.reject(error);
-  }
+  },
 );
 
 export default api;

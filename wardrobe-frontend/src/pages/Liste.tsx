@@ -11,6 +11,7 @@ import {
 import AddIcon from '@mui/icons-material/Add';
 import { isAxiosError } from 'axios';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
+import { useReloadOnPageRestore } from '../hooks/useReloadOnPageRestore';
 import { fetchListe } from '../services/liste';
 import type { Lista } from '../types';
 import { formatDateIt, formatListaPeriodo } from '../utils/listaShare';
@@ -42,6 +43,10 @@ export default function Liste() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useReloadOnPageRestore(() => {
+    void load();
+  });
 
   return (
     <Container maxWidth="md" sx={{ py: { xs: 3, md: 4 }, mb: 6 }}>
@@ -79,7 +84,7 @@ export default function Liste() {
         <Box sx={{ display: 'grid', placeItems: 'center', py: 8 }}>
           <CircularProgress />
         </Box>
-      ) : items.length === 0 ? (
+      ) : error ? null : items.length === 0 ? (
         <Typography color="text.secondary" sx={{ py: 4 }}>
           Nessuna lista salvata. Tocca «Nuova lista» per iniziare.
         </Typography>

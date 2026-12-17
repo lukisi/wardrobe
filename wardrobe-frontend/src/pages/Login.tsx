@@ -11,20 +11,14 @@ import {
 } from '@mui/material';
 import { isAxiosError } from 'axios';
 import { useAuth } from '../hooks/UseAuth';
-import { checkHealth } from '../services/health';
-
-const HEALTH_RETRY_MS = 4000;
-const HEALTH_DEADLINE_MS = 105_000;
-const WAKE_MESSAGE = 'Il server si sta avviando, può volerci circa un minuto…';
-const UNREACHABLE_MESSAGE = 'Il server non risponde, riprova più tardi';
+import {
+  SERVER_UNREACHABLE_MESSAGE,
+  SERVER_WAKE_MESSAGE,
+  ensureServerAwake,
+  isServerUnavailableError,
+} from '../services/serverWake';
 
 type ServerStatus = 'checking' | 'ready' | 'waking' | 'unreachable';
-
-function isServerUnavailableError(err: unknown): boolean {
-  if (!isAxiosError(err)) return false;
-  if (!err.response) return true;
-  return err.response.status >= 500;
-}
 
 export default function Login() {
   const { login, isAuthenticated } = useAuth();
@@ -47,32 +41,18 @@ export default function Login() {
 
   useEffect(() => {
     let cancelled = false;
-    const startedAt = Date.now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    setServerStatus('checking');
 
-    const poll = async () => {
-      try {
-        await checkHealth();
-        if (cancelled) return;
-        setServerStatus('ready');
-      } catch {
-        if (cancelled) return;
-        if (Date.now() - startedAt >= HEALTH_DEADLINE_MS) {
-          setServerStatus('unreachable');
-          return;
-        }
-        setServerStatus('waking');
-        timer = setTimeout(() => {
-          void poll();
-        }, HEALTH_RETRY_MS);
-      }
-    };
-
-    void poll();
+    ensureServerAwake()
+      .then(() => {
+        if (!cancelled) setServerStatus('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setServerStatus('unreachable');
+      });
 
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
     };
   }, [healthEpoch]);
 
@@ -160,12 +140,12 @@ export default function Login() {
 
         {serverBusy && (
           <Alert severity="info" icon={<CircularProgress size={20} color="inherit" />}>
-            {WAKE_MESSAGE}
+            {SERVER_WAKE_MESSAGE}
           </Alert>
         )}
 
         {serverStatus === 'unreachable' && (
-          <Alert severity="warning">{UNREACHABLE_MESSAGE}</Alert>
+          <Alert severity="warning">{SERVER_UNREACHABLE_MESSAGE}</Alert>
         )}
 
         {error && <Alert severity="error">{error}</Alert>}
