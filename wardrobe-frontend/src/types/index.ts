@@ -126,6 +126,10 @@ export interface MovimentoPrestito {
 export interface InventarioItem {
   id: number;
   codice: string;
+  /** Due caratteri alfanumerici (AA, AB, A1). Vuoto se non indicato. */
+  codice_armadio: string;
+  /** Chiesa o altro luogo in cui si trova l'armadio. Vuoto se non indicato. */
+  luogo_custodia: string;
   nome: string;
   descrizione: string;
   categoria: CostumeCategoria;
@@ -151,6 +155,8 @@ export interface CostumeWritePayload {
   nome: string;
   descrizione?: string;
   categoria: CostumeCategoria;
+  codice_armadio?: string;
+  luogo_custodia?: string;
   taglie_stock?: TagliaStock[];
   tags?: string[];
   stato_prestito?: StatoPrestito;
@@ -191,6 +197,8 @@ export interface CostumiMeta {
   categorie: CostumiMetaCategoria[];
   prestito?: CostumiMetaPrestito[];
   tags?: CostumiMetaTag[];
+  /** Luoghi di custodia già usati, da proporre nel modulo. */
+  luoghi_custodia?: string[];
 }
 
 export interface CostumiListParams {

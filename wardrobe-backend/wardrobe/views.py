@@ -118,6 +118,8 @@ def filter_costumi_queryset(queryset, query_params):
             Q(nome__icontains=q)
             | Q(descrizione__icontains=q)
             | Q(tags__nome__icontains=q)
+            | Q(codice_armadio__iexact=q)
+            | Q(luogo_custodia__icontains=q)
         ).distinct()
 
     categoria = (query_params.get('categoria') or '').strip()
@@ -453,7 +455,7 @@ class CostumiDetailView(generics.RetrieveUpdateDestroyAPIView):
 class CostumiMetaView(APIView):
     """
     GET /api/costumi/meta/
-    Facet leggeri per filtri e badge.
+    Facet leggeri per filtri, badge e suggerimenti del luogo di custodia.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -512,6 +514,7 @@ class CostumiMetaView(APIView):
             'categorie': categorie,
             'prestito': prestito,
             'tags': tags,
+            'luoghi_custodia': Inventario.luoghi_custodia_suggerimenti(),
         })
 
 

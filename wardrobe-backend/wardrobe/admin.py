@@ -2,6 +2,7 @@ from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.utils.html import format_html
 
 from .immagine import ImagePrepareError, prepare_costume_image
@@ -161,11 +162,44 @@ class FotoCostumeInline(admin.TabularInline):
         )
 
 
+class InventarioAdminForm(forms.ModelForm):
+    """Accetta il codice armadio prima della normalizzazione (spazi, minuscole)."""
+
+    codice_armadio = forms.CharField(
+        required=False,
+        max_length=32,
+        label='Codice armadio',
+        help_text='Due caratteri alfanumerici, ad esempio AA, AB o A1. Facoltativo e non univoco.',
+    )
+    luogo_custodia = forms.CharField(
+        required=False,
+        max_length=200,
+        label='Luogo di custodia',
+        help_text='Chiesa o altro luogo in cui si trova l’armadio. Facoltativo.',
+    )
+
+    class Meta:
+        model = Inventario
+        fields = '__all__'
+
+    def clean_codice_armadio(self):
+        try:
+            return Inventario.normalize_codice_armadio(self.cleaned_data.get('codice_armadio'))
+        except ValidationError as exc:
+            raise forms.ValidationError(exc.messages) from exc
+
+    def clean_luogo_custodia(self):
+        return Inventario.normalize_luogo_custodia(self.cleaned_data.get('luogo_custodia'))
+
+
 @admin.register(Inventario)
 class InventarioAdmin(admin.ModelAdmin):
+    form = InventarioAdminForm
     inlines = [InventarioTagliaInline, FotoCostumeInline, MovimentoPrestitoInline]
     list_display = (
         'codice',
+        'codice_armadio',
+        'luogo_custodia',
         'nome',
         'categoria',
         'stato_prestito',
@@ -176,12 +210,23 @@ class InventarioAdmin(admin.ModelAdmin):
         'tags_display',
     )
     list_filter = ('categoria', 'stato_prestito', 'tags')
-    search_fields = ('codice', 'nome', 'descrizione', 'prestito_ente', 'tags__nome')
+    search_fields = (
+        'codice',
+        'codice_armadio',
+        'luogo_custodia',
+        'nome',
+        'descrizione',
+        'prestito_ente',
+        'tags__nome',
+    )
     ordering = ('codice',)
     filter_horizontal = ('tags',)
     fieldsets = (
         ('Identità', {
             'fields': ('codice', 'nome', 'descrizione'),
+        }),
+        ('Custodia', {
+            'fields': ('codice_armadio', 'luogo_custodia'),
         }),
         ('Classificazione', {
             'fields': ('categoria', 'tags'),

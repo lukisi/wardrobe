@@ -1,8 +1,17 @@
+import re
+
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Sum
 from django.db.models.functions import Lower
 from django.utils.text import slugify
+
+# Due caratteri: lettere A-Z oppure cifre. Esempi validi: AA, AB, A1.
+CODICE_ARMADIO_RE = re.compile(r'^[A-Z0-9]{2}$')
+CODICE_ARMADIO_NON_VALIDO = (
+    'Il codice armadio, se indicato, deve essere di esattamente due caratteri '
+    'alfanumerici (lettere o cifre), ad esempio AA, AB o A1.'
+)
 
 
 class Categoria(models.Model):
@@ -86,6 +95,8 @@ class Tag(models.Model):
 
 
 class Inventario(models.Model):
+    CODICE_ARMADIO_NON_VALIDO = CODICE_ARMADIO_NON_VALIDO
+
     # Valori storici (pre-Categoria dinamica); tenuti per seed/migrazioni/test.
     class Categoria(models.TextChoices):
         PRESEPE_VIVENTE = 'presepe_vivente', 'Presepe Vivente'
@@ -106,6 +117,27 @@ class Inventario(models.Model):
         max_length=5,
         unique=True,
         help_text='Codice articolo (esattamente 5 caratteri)',
+    )
+    codice_armadio = models.CharField(
+        max_length=2,
+        blank=True,
+        default='',
+        verbose_name='Codice armadio',
+        help_text=(
+            'Codice di due caratteri dell’armadio in cui riporre il costume '
+            '(es. AA, AB, A1). Facoltativo e non univoco.'
+        ),
+        error_messages={'max_length': CODICE_ARMADIO_NON_VALIDO},
+    )
+    luogo_custodia = models.CharField(
+        max_length=200,
+        blank=True,
+        default='',
+        verbose_name='Luogo di custodia',
+        help_text=(
+            'Dove si trova l’armadio: una chiesa oppure un altro luogo '
+            '(es. casa di Francesco). Facoltativo, senza valore predefinito.'
+        ),
     )
     nome = models.CharField(
         max_length=120,
@@ -196,7 +228,39 @@ class Inventario(models.Model):
             return fotos[0] if fotos else None
         return self.foto.order_by('ordine', 'id').first()
 
+    @staticmethod
+    def normalize_codice_armadio(value) -> str:
+        raw = '' if value is None else str(value).strip().upper()
+        if raw and not CODICE_ARMADIO_RE.fullmatch(raw):
+            raise ValidationError({'codice_armadio': CODICE_ARMADIO_NON_VALIDO})
+        return raw
+
+    @staticmethod
+    def normalize_luogo_custodia(value) -> str:
+        return '' if value is None else str(value).strip()
+
+    @classmethod
+    def luoghi_custodia_suggerimenti(cls) -> list[str]:
+        """Luoghi già usati, senza vuoti e senza duplicati (maiuscole/minuscole)."""
+        buckets: dict[str, dict[str, int]] = {}
+        for raw in cls.objects.exclude(luogo_custodia='').values_list(
+            'luogo_custodia', flat=True,
+        ):
+            text = (raw or '').strip()
+            if not text:
+                continue
+            counts = buckets.setdefault(text.casefold(), {})
+            counts[text] = counts.get(text, 0) + 1
+        chosen = [
+            sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+            for counts in buckets.values()
+        ]
+        chosen.sort(key=str.casefold)
+        return chosen
+
     def clean(self):
+        self.codice_armadio = self.normalize_codice_armadio(self.codice_armadio)
+        self.luogo_custodia = self.normalize_luogo_custodia(self.luogo_custodia)
         if len(self.codice) != 5:
             raise ValidationError({'codice': 'Il codice deve essere esattamente di 5 caratteri'})
         self._validate_prestito_fields()

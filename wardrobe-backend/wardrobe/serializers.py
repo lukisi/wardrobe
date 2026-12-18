@@ -6,6 +6,7 @@ from django.db.models import Max
 from rest_framework import serializers
 
 from .models import (
+    CODICE_ARMADIO_NON_VALIDO,
     Categoria,
     FotoCostume,
     Inventario,
@@ -158,6 +159,8 @@ class CostumeSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'codice',
+            'codice_armadio',
+            'luogo_custodia',
             'nome',
             'descrizione',
             'categoria',
@@ -198,6 +201,22 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
         child=serializers.CharField(max_length=Tag.NOME_MAX_LENGTH),
         required=False,
     )
+    codice_armadio = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=32,
+        error_messages={'max_length': CODICE_ARMADIO_NON_VALIDO},
+    )
+    luogo_custodia = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=200,
+        error_messages={
+            'max_length': 'Il luogo di custodia può avere al massimo 200 caratteri.',
+        },
+    )
 
     class Meta:
         model = Inventario
@@ -205,6 +224,8 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
             'nome',
             'descrizione',
             'categoria',
+            'codice_armadio',
+            'luogo_custodia',
             'taglie_stock',
             'tags',
             'stato_prestito',
@@ -214,6 +235,15 @@ class CostumeWriteSerializer(serializers.ModelSerializer):
             'prestito_indeterminato',
             'prestito_note',
         ]
+
+    def validate_codice_armadio(self, value):
+        try:
+            return Inventario.normalize_codice_armadio(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+
+    def validate_luogo_custodia(self, value):
+        return Inventario.normalize_luogo_custodia(value)
 
     def validate_categoria(self, value):
         slug = (value or '').strip()

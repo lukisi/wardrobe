@@ -150,6 +150,17 @@ export default function CostumeDetailDialog({
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               Codice {costume.codice}
             </Typography>
+            <Box sx={{ mb: 2 }}>
+              <Typography variant="subtitle2" sx={{ mb: 0.75 }}>
+                Custodia
+              </Typography>
+              <Typography variant="body2">
+                Codice armadio: {costume.codice_armadio?.trim() || '—'}
+              </Typography>
+              <Typography variant="body2" sx={{ mt: 0.5 }}>
+                Luogo di custodia: {costume.luogo_custodia?.trim() || '—'}
+              </Typography>
+            </Box>
             <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 2 }}>
               <Chip
                 size="small"

@@ -427,6 +427,7 @@ export default function Costumi() {
         costume={editing}
         categorie={meta?.categorie ?? null}
         tagOptions={meta?.tags ?? null}
+        luoghiCustodia={meta?.luoghi_custodia ?? null}
         onClose={() => {
           setFormOpen(false);
           setEditing(null);

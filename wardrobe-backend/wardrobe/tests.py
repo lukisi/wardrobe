@@ -1144,3 +1144,312 @@ class UtentiRoleManagementTests(TestCase):
         self.assertTrue(me.json()['can_manage_costumi'])
         self.assertEqual(me.json()['ruolo'], ROLE_AMMINISTRATORE)
         self.assertEqual(me.json()['ruolo_label'], 'Amministratore')
+
+
+class CollocazioneApiTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.gestore = grant_gestore(
+            User.objects.create_user(username='armadio-g', password='pass')
+        )
+        self.limited = grant_collaboratore(
+            User.objects.create_user(username='armadio-l', password='pass')
+        )
+        Categoria.objects.get_or_create(
+            slug='santi',
+            defaults={'nome': 'Santi', 'ordine': 2},
+        )
+        self.costume = Inventario.objects.create(
+            codice='00701',
+            nome='Tunica custodita',
+            categoria='santi',
+        )
+        self.client = APIClient()
+
+    def _auth(self, user):
+        token = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token.access_token}')
+
+    def _create(self, **extra):
+        payload = {
+            'nome': 'Costume nuovo',
+            'categoria': 'santi',
+            'taglie_stock': [{'taglia': 'M', 'quantita': 1}],
+        }
+        payload.update(extra)
+        return self.client.post(
+            reverse('wardrobe:costumi-list-create'),
+            data=payload,
+            format='json',
+        )
+
+    def test_seed_keeps_codice_and_starts_with_empty_collocazione(self):
+        maria = Inventario.objects.get(codice='00001')
+        self.assertEqual(maria.nome, 'Tunica di Maria Vergine')
+        self.assertEqual(maria.codice_armadio, '')
+        self.assertEqual(maria.luogo_custodia, '')
+        self.assertEqual(self.costume.codice, '00701')
+        self.assertEqual(self.costume.codice_armadio, '')
+        self.assertEqual(self.costume.luogo_custodia, '')
+
+    def test_create_normalizes_and_keeps_progressive_codice(self):
+        self._auth(self.gestore)
+        created = self._create(
+            codice_armadio='  a1 ',
+            luogo_custodia='  Casa di Francesco  ',
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        data = created.json()
+        self.assertRegex(data['codice'], r'^\d{5}$')
+        self.assertNotEqual(data['codice'], 'A1')
+        self.assertEqual(data['codice_armadio'], 'A1')
+        self.assertEqual(data['luogo_custodia'], 'Casa di Francesco')
+
+        stored = Inventario.objects.get(pk=data['id'])
+        self.assertEqual(stored.codice, data['codice'])
+        self.assertEqual(stored.codice_armadio, 'A1')
+        self.assertEqual(stored.luogo_custodia, 'Casa di Francesco')
+        self.assertEqual(Inventario.objects.get(codice='00001').codice, '00001')
+
+    def test_same_wardrobe_code_is_not_unique(self):
+        self._auth(self.gestore)
+        first = self._create(nome='Primo', codice_armadio='AA', luogo_custodia='Chiesa Madre')
+        second = self._create(nome='Secondo', codice_armadio='aa', luogo_custodia='Chiesa Madre')
+        self.assertEqual(first.status_code, 201, first.content)
+        self.assertEqual(second.status_code, 201, second.content)
+        self.assertEqual(first.json()['codice_armadio'], 'AA')
+        self.assertEqual(second.json()['codice_armadio'], 'AA')
+        self.assertNotEqual(first.json()['codice'], second.json()['codice'])
+        self.assertEqual(
+            Inventario.objects.filter(codice_armadio='AA').count(),
+            2,
+        )
+
+    def test_empty_collocazione_is_allowed(self):
+        self._auth(self.gestore)
+        created = self._create(codice_armadio='', luogo_custodia='   ')
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()['codice_armadio'], '')
+        self.assertEqual(created.json()['luogo_custodia'], '')
+
+        omitted = self._create(nome='Senza campi')
+        self.assertEqual(omitted.status_code, 201, omitted.content)
+        self.assertEqual(omitted.json()['codice_armadio'], '')
+        self.assertEqual(omitted.json()['luogo_custodia'], '')
+
+    def test_rejects_invalid_wardrobe_code(self):
+        self._auth(self.gestore)
+        blank = self._create(codice_armadio='  ')
+        self.assertEqual(blank.status_code, 201, blank.content)
+        self.assertEqual(blank.json()['codice_armadio'], '')
+
+        for value in ('A', 'ABC', 'A!', 'A B', 'è1', 'A_', 'aa-'):
+            response = self._create(nome=f'No {value}', codice_armadio=value)
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertEqual(
+                response.json()['codice_armadio'],
+                [Inventario.CODICE_ARMADIO_NON_VALIDO],
+            )
+        self.costume.refresh_from_db()
+        self.assertEqual(self.costume.codice, '00701')
+
+    def test_patch_saves_fields_without_changing_codice(self):
+        self._auth(self.gestore)
+        patched = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={
+                'codice_armadio': 'b2',
+                'luogo_custodia': 'Oratorio San Luigi',
+            },
+            format='json',
+        )
+        self.assertEqual(patched.status_code, 200, patched.content)
+        data = patched.json()
+        self.assertEqual(data['codice'], '00701')
+        self.assertEqual(data['codice_armadio'], 'B2')
+        self.assertEqual(data['luogo_custodia'], 'Oratorio San Luigi')
+
+        only_name = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'nome': 'Tunica aggiornata'},
+            format='json',
+        )
+        self.assertEqual(only_name.status_code, 200, only_name.content)
+        self.assertEqual(only_name.json()['codice'], '00701')
+        self.assertEqual(only_name.json()['codice_armadio'], 'B2')
+        self.assertEqual(only_name.json()['luogo_custodia'], 'Oratorio San Luigi')
+
+        cleared = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'codice_armadio': None, 'luogo_custodia': None},
+            format='json',
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        self.assertEqual(cleared.json()['codice_armadio'], '')
+        self.assertEqual(cleared.json()['luogo_custodia'], '')
+        self.assertEqual(cleared.json()['codice'], '00701')
+
+    def test_limited_can_read_but_not_edit_collocazione(self):
+        self.costume.codice_armadio = 'AA'
+        self.costume.luogo_custodia = 'Chiesa Madre'
+        self.costume.save(update_fields=['codice_armadio', 'luogo_custodia'])
+
+        self._auth(self.limited)
+        detail = self.client.get(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()['codice_armadio'], 'AA')
+        self.assertEqual(detail.json()['luogo_custodia'], 'Chiesa Madre')
+
+        denied = self.client.patch(
+            reverse('wardrobe:costumi-detail', kwargs={'pk': self.costume.pk}),
+            data={'codice_armadio': 'ZZ', 'luogo_custodia': 'Altrove'},
+            format='json',
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.costume.refresh_from_db()
+        self.assertEqual(self.costume.codice_armadio, 'AA')
+        self.assertEqual(self.costume.luogo_custodia, 'Chiesa Madre')
+        self.assertEqual(self.costume.codice, '00701')
+
+    def test_suggestions_are_distinct_and_skip_blanks(self):
+        Inventario.objects.create(
+            codice='00711',
+            nome='Uno',
+            categoria='santi',
+            luogo_custodia='Chiesa di San Luca',
+            codice_armadio='AA',
+        )
+        Inventario.objects.create(
+            codice='00712',
+            nome='Due',
+            categoria='santi',
+            luogo_custodia='chiesa di san luca',
+            codice_armadio='AA',
+        )
+        Inventario.objects.create(
+            codice='00713',
+            nome='Tre',
+            categoria='santi',
+            luogo_custodia='Casa di Francesco',
+            codice_armadio='Q7',
+        )
+        Inventario.objects.create(
+            codice='00714',
+            nome='Quattro',
+            categoria='santi',
+            luogo_custodia='Casa di Francesco',
+            codice_armadio='Q7',
+        )
+        Inventario.objects.create(
+            codice='00715',
+            nome='Vuoto',
+            categoria='santi',
+            luogo_custodia='',
+        )
+
+        self.assertEqual(
+            Inventario.luoghi_custodia_suggerimenti(),
+            ['Casa di Francesco', 'Chiesa di San Luca'],
+        )
+
+        self._auth(self.limited)
+        meta = self.client.get(reverse('wardrobe:costumi-meta'))
+        self.assertEqual(meta.status_code, 200)
+        self.assertEqual(
+            meta.json()['luoghi_custodia'],
+            ['Casa di Francesco', 'Chiesa di San Luca'],
+        )
+
+        found = self.client.get(
+            reverse('wardrobe:costumi-list-create'),
+            {'q': 'Francesco'},
+        )
+        ids = {row['id'] for row in found.json()['results']}
+        self.assertTrue(
+            ids.issuperset(
+                set(
+                    Inventario.objects.filter(luogo_custodia='Casa di Francesco')
+                    .values_list('id', flat=True)
+                )
+            )
+        )
+        by_code = self.client.get(reverse('wardrobe:costumi-list-create'), {'q': 'q7'})
+        self.assertEqual(
+            {row['id'] for row in by_code.json()['results']},
+            set(Inventario.objects.filter(codice_armadio='Q7').values_list('id', flat=True)),
+        )
+
+    def test_model_and_admin_reject_invalid_code(self):
+        from django.core.exceptions import ValidationError
+
+        from .admin import InventarioAdmin, InventarioAdminForm
+
+        self.costume.codice_armadio = 'A!'
+        with self.assertRaises(ValidationError) as raised:
+            self.costume.full_clean()
+        self.assertIn('codice_armadio', raised.exception.message_dict)
+        self.assertEqual(
+            raised.exception.message_dict['codice_armadio'],
+            [Inventario.CODICE_ARMADIO_NON_VALIDO],
+        )
+
+        self.costume.codice_armadio = 'ab'
+        self.costume.luogo_custodia = '  Casa mia  '
+        self.costume.full_clean()
+        self.assertEqual(self.costume.codice_armadio, 'AB')
+        self.assertEqual(self.costume.luogo_custodia, 'Casa mia')
+
+        field_names = [
+            name
+            for _title, opts in InventarioAdmin.fieldsets
+            for name in opts['fields']
+        ]
+        self.assertIn('codice_armadio', field_names)
+        self.assertIn('luogo_custodia', field_names)
+        self.assertIn('codice_armadio', InventarioAdmin.list_display)
+        self.assertIn('luogo_custodia', InventarioAdmin.list_display)
+
+        form = InventarioAdminForm(
+            data={
+                'codice': '00720',
+                'nome': 'Da admin',
+                'descrizione': '',
+                'categoria': 'santi',
+                'stato_prestito': 'proprieta',
+                'prestito_ente': '',
+                'prestito_data_inizio': '',
+                'prestito_data_fine': '',
+                'prestito_indeterminato': False,
+                'prestito_note': '',
+                'codice_armadio': 'no!',
+                'luogo_custodia': 'Sagrestia',
+                'tags': [],
+            },
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn('codice_armadio', form.errors)
+
+        form_ok = InventarioAdminForm(
+            data={
+                'codice': '00721',
+                'nome': 'Da admin ok',
+                'descrizione': '',
+                'categoria': 'santi',
+                'stato_prestito': 'proprieta',
+                'prestito_ente': '',
+                'prestito_data_inizio': '',
+                'prestito_data_fine': '',
+                'prestito_indeterminato': False,
+                'prestito_note': '',
+                'codice_armadio': 'c3',
+                'luogo_custodia': '  Sagrestia  ',
+                'tags': [],
+            },
+        )
+        self.assertTrue(form_ok.is_valid(), form_ok.errors)
+        saved = form_ok.save()
+        self.assertEqual(saved.codice, '00721')
+        self.assertEqual(saved.codice_armadio, 'C3')
+        self.assertEqual(saved.luogo_custodia, 'Sagrestia')
