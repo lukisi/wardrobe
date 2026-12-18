@@ -38,6 +38,12 @@ export default function CostumeCard({
   const taglieLabel = formatTaglieStock(costume.taglie_stock);
   const prestitoBadge = prestitoBadgeLabel(costume.stato_prestito);
   const tags = costume.tags ?? [];
+  const custodia = [
+    costume.codice_armadio?.trim() ? `Armadio ${costume.codice_armadio.trim()}` : '',
+    costume.luogo_custodia?.trim() ?? '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <Card
@@ -116,6 +122,22 @@ export default function CostumeCard({
               </Typography>
             )}
           </Box>
+          {custodia && (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{
+                mt: 1,
+                lineHeight: 1.35,
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              }}
+            >
+              {custodia}
+            </Typography>
+          )}
         </CardContent>
       </CardActionArea>
       {onAggiungiALista && (

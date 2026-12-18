@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Autocomplete,
   Box,
@@ -56,6 +56,9 @@ type TagOption = { inputValue?: string; nome: string };
 
 const filterTagOptions = createFilterOptions<TagOption>();
 const SIZE_TAG_NAMES = new Set(['s', 'm', 'l', 'xl']);
+const CODICE_ARMADIO_RE = /^[A-Z0-9]{2}$/;
+export const CODICE_ARMADIO_NON_VALIDO =
+  'Il codice armadio, se indicato, deve essere di esattamente due caratteri alfanumerici (lettere o cifre), ad esempio AA, AB o A1.';
 
 export interface CostumeFormSubmit {
   payload: CostumeWritePayload;
@@ -73,6 +76,8 @@ interface CostumeFormDialogProps {
   categorie?: CostumiMetaCategoria[] | null;
   /** Tag disponibili da meta/API (per autocomplete). */
   tagOptions?: CostumiMetaTag[] | null;
+  /** Luoghi di custodia già inseriti, proposti mentre si scrive. */
+  luoghiCustodia?: string[] | null;
 }
 
 type StockForm = Record<CostumeTaglia, string>;
@@ -80,6 +85,8 @@ type StockForm = Record<CostumeTaglia, string>;
 interface FormState {
   nome: string;
   descrizione: string;
+  codice_armadio: string;
+  luogo_custodia: string;
   categoria: CostumeCategoria;
   stock: StockForm;
   tags: string[];
@@ -96,6 +103,8 @@ const emptyStock = (): StockForm => ({ S: '0', M: '1', L: '0', XL: '0' });
 const emptyForm = (defaultCategoria: CostumeCategoria = 'presepe_vivente'): FormState => ({
   nome: '',
   descrizione: '',
+  codice_armadio: '',
+  luogo_custodia: '',
   categoria: defaultCategoria,
   stock: emptyStock(),
   tags: [],
@@ -117,6 +126,8 @@ function costumeToForm(costume: Costume): FormState {
   return {
     nome: costume.nome,
     descrizione: costume.descrizione ?? '',
+    codice_armadio: costume.codice_armadio ?? '',
+    luogo_custodia: costume.luogo_custodia ?? '',
     categoria: costume.categoria,
     stock,
     tags: (costume.tags ?? []).map((t) => t.nome),
@@ -140,6 +151,14 @@ function stockToPayload(stock: StockForm): TagliaStock[] {
   return rows;
 }
 
+function codiceArmadioServerError(err: unknown): string | null {
+  if (!isAxiosError(err)) return null;
+  const value = err.response?.data?.codice_armadio;
+  if (Array.isArray(value) && value[0]) return String(value[0]);
+  if (typeof value === 'string' && value) return value;
+  return null;
+}
+
 function extractError(err: unknown): string {
   if (!isAxiosError(err)) return 'Errore durante il salvataggio';
   const data = err.response?.data;
@@ -147,6 +166,8 @@ function extractError(err: unknown): string {
   if (typeof data.detail === 'string') return data.detail;
   for (const key of [
     'nome',
+    'codice_armadio',
+    'luogo_custodia',
     'categoria',
     'taglie_stock',
     'tags',
@@ -232,6 +253,7 @@ export default function CostumeFormDialog({
   onCostumeUpdated,
   categorie = null,
   tagOptions = null,
+  luoghiCustodia = null,
 }: CostumeFormDialogProps) {
   const isEdit = Boolean(costume);
   const categoriaOptions =
@@ -257,11 +279,28 @@ export default function CostumeFormDialog({
     return merged.sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
   }, [tagOptions, costume]);
 
+  const luogoOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const values: string[] = [];
+    const current = costume?.luogo_custodia?.trim();
+    for (const raw of [...(luoghiCustodia ?? []), current ?? '']) {
+      const luogo = raw.trim();
+      if (!luogo) continue;
+      const key = luogo.toLocaleLowerCase('it');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      values.push(luogo);
+    }
+    return values.sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' }));
+  }, [luoghiCustodia, costume]);
+
   const [form, setForm] = useState<FormState>(() => emptyForm(defaultCategoria));
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [pendingPreviews, setPendingPreviews] = useState<string[]>([]);
   const [foto, setFoto] = useState<FotoCostume[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [codiceArmadioError, setCodiceArmadioError] = useState<string | null>(null);
+  const codiceArmadioRef = useRef<HTMLInputElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [processingImage, setProcessingImage] = useState(false);
   const [fotoBusy, setFotoBusy] = useState(false);
@@ -271,6 +310,7 @@ export default function CostumeFormDialog({
     setForm(costume ? costumeToForm(costume) : emptyForm(defaultCategoria));
     setPendingFiles([]);
     setError(null);
+    setCodiceArmadioError(null);
     setLoading(false);
     setProcessingImage(false);
     setFotoBusy(false);
@@ -394,9 +434,20 @@ export default function CostumeFormDialog({
       return;
     }
 
+    const codiceArmadio = form.codice_armadio.trim().toUpperCase();
+    if (codiceArmadio && !CODICE_ARMADIO_RE.test(codiceArmadio)) {
+      setCodiceArmadioError(CODICE_ARMADIO_NON_VALIDO);
+      setError(null);
+      codiceArmadioRef.current?.focus();
+      codiceArmadioRef.current?.scrollIntoView({ block: 'center' });
+      return;
+    }
+
     const payload: CostumeWritePayload = {
       nome: form.nome.trim(),
       descrizione: form.descrizione.trim(),
+      codice_armadio: codiceArmadio,
+      luogo_custodia: form.luogo_custodia.trim(),
       categoria: form.categoria,
       taglie_stock: stockToPayload(form.stock),
       tags: form.tags,
@@ -419,7 +470,15 @@ export default function CostumeFormDialog({
       });
       onClose();
     } catch (err: unknown) {
-      setError(extractError(err));
+      const codiceMessage = codiceArmadioServerError(err);
+      if (codiceMessage) {
+        setCodiceArmadioError(codiceMessage);
+        setError(null);
+        codiceArmadioRef.current?.focus();
+        codiceArmadioRef.current?.scrollIntoView({ block: 'center' });
+      } else {
+        setError(extractError(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -473,6 +532,69 @@ export default function CostumeFormDialog({
             value={form.descrizione}
             onChange={(e) => setForm((p) => ({ ...p, descrizione: e.target.value }))}
           />
+
+          <Box>
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>
+              Custodia
+            </Typography>
+            <Stack spacing={2}>
+              <TextField
+                label="Codice armadio"
+                value={form.codice_armadio}
+                error={Boolean(codiceArmadioError)}
+                onChange={(e) => {
+                  setCodiceArmadioError(null);
+                  setForm((p) => ({ ...p, codice_armadio: e.target.value.toUpperCase() }));
+                }}
+                inputRef={codiceArmadioRef}
+                slotProps={{
+                  htmlInput: {
+                    maxLength: 8,
+                    autoCapitalize: 'characters',
+                    autoComplete: 'off',
+                    'aria-label': 'Codice armadio',
+                    style: { textTransform: 'uppercase' },
+                  },
+                  formHelperText: codiceArmadioError ? { role: 'alert' } : undefined,
+                }}
+                helperText={
+                  codiceArmadioError
+                    ?? 'Facoltativo. Due caratteri, ad esempio AA, AB o A1. Più costumi possono condividere lo stesso armadio.'
+                }
+                sx={{ width: { xs: '100%', sm: 280 } }}
+              />
+              <Autocomplete
+                freeSolo
+                fullWidth
+                options={luogoOptions}
+                value={form.luogo_custodia}
+                inputValue={form.luogo_custodia}
+                onChange={(_, value) =>
+                  setForm((p) => ({
+                    ...p,
+                    luogo_custodia: typeof value === 'string' ? value : '',
+                  }))
+                }
+                onInputChange={(_, value, reason) => {
+                  if (reason === 'input' || reason === 'clear' || reason === 'selectOption') {
+                    setForm((p) => ({ ...p, luogo_custodia: value }));
+                  }
+                }}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label="Luogo di custodia"
+                    helperText="Facoltativo. Chiesa o altro luogo, ad esempio casa di Francesco. I suggerimenti sono i luoghi già inseriti; puoi scriverne uno nuovo."
+                    inputProps={{
+                      ...params.inputProps,
+                      autoComplete: 'off',
+                      'aria-label': 'Luogo di custodia',
+                    }}
+                  />
+                )}
+              />
+            </Stack>
+          </Box>
 
           <Autocomplete<TagOption, true, false, true>
             multiple
